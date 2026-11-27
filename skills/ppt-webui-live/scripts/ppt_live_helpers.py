@@ -897,6 +897,29 @@ def _normalize_excel_numfmt(fmt: str) -> str:
     return fmt
 
 
+def _apply_bar_gradient(
+    fill,
+    color_hex: str,
+    *,
+    angle: float = 270.0,
+    fade_transparency: float = 0.83,
+) -> None:
+    """Apply a sleek bottom-transparent-to-top-solid linear gradient on a native chart bar/series."""
+    fill.TwoColorGradient(1, 1)  # msoGradientHorizontal (sets linear gradient mode)
+    fill.GradientAngle = angle   # 270°: bottom->top (column); 0°: left->right (bar)
+    while fill.GradientStops.Count > 2:
+        fill.GradientStops.Delete(fill.GradientStops.Count)
+    ole = hex_to_ole(color_hex)
+    s1 = fill.GradientStops(1)
+    s1.Position = 0.0
+    s1.Color.RGB = ole
+    s1.Transparency = fade_transparency
+    s2 = fill.GradientStops(2)
+    s2.Position = 1.0
+    s2.Color.RGB = ole
+    s2.Transparency = 0.0
+
+
 def add_native_chart(
     slide,
     left: float,
@@ -911,6 +934,9 @@ def add_native_chart(
     palette: list[str] | None = None,
     highlight_point_idx: int | None = None,
     highlight_hex: str = "#F59E0B",
+    bar_gradient: bool = True,
+    fade_transparency: float = 0.83,
+    gap_width: int = 120,
     number_format: str = "",
     max_scale: float | None = None,
     show_legend: bool | None = None,
@@ -922,6 +948,7 @@ def add_native_chart(
     Note: PowerPoint COM's AddChart2 requires a windowed presentation (with_window=True).
     chart_type: "column" | "bar" | "line" | "line_markers"
     series_data: [(series_name, [v1, v2, ...]), ...]
+    bar_gradient: True applies bottom-transparent (83%) to top-solid linear gradient (0° for horizontal bars).
     highlight_point_idx: 0-based (supports negative index like -1 for last bar) on single-series charts.
     """
     type_map = {
@@ -983,6 +1010,13 @@ def add_native_chart(
     if highlight_point_idx is not None and len(categories) > 0:
         hi_idx = highlight_point_idx if highlight_point_idx >= 0 else len(categories) + highlight_point_idx
 
+    grad_angle = 0.0 if chart_type == "bar" else 270.0
+    if chart_type in ("column", "bar"):
+        try:
+            chart.ChartGroups(1).GapWidth = gap_width
+        except Exception:
+            pass
+
     for s_i in range(1, len(series_data) + 1):
         ser = chart.SeriesCollection(s_i)
         base_hex = colors[(s_i - 1) % len(colors)]
@@ -990,13 +1024,23 @@ def add_native_chart(
             ser.Format.Line.ForeColor.RGB = hex_to_ole(base_hex)
             ser.Format.Line.Weight = 2.5
         else:
-            ser.Format.Fill.Solid()
-            ser.Format.Fill.ForeColor.RGB = hex_to_ole(base_hex)
+            if bar_gradient:
+                _apply_bar_gradient(
+                    ser.Format.Fill, base_hex, angle=grad_angle, fade_transparency=fade_transparency
+                )
+            else:
+                ser.Format.Fill.Solid()
+                ser.Format.Fill.ForeColor.RGB = hex_to_ole(base_hex)
             ser.Format.Line.Visible = MSO_FALSE
             if len(series_data) == 1 and hi_idx is not None and 0 <= hi_idx < len(categories):
                 pt = ser.Points(hi_idx + 1)
-                pt.Format.Fill.Solid()
-                pt.Format.Fill.ForeColor.RGB = hex_to_ole(highlight_hex)
+                if bar_gradient:
+                    _apply_bar_gradient(
+                        pt.Format.Fill, highlight_hex, angle=grad_angle, fade_transparency=fade_transparency
+                    )
+                else:
+                    pt.Format.Fill.Solid()
+                    pt.Format.Fill.ForeColor.RGB = hex_to_ole(highlight_hex)
                 pt.Format.Line.Visible = MSO_FALSE
 
         if show_values:
