@@ -1,0 +1,17 @@
+{
+  "name": "ppt-webui-live",
+  "displayName": "PPT WebUI Live",
+  "version": "2.1.0",
+  "description": "Fast Windows PowerPoint live COM builder, HTML-to-native-PPT converter, and PPTX template style extractor with crisp Web-UI card mode and frameless editorial mode.",
+  "author": {
+    "name": "ZengHao2022",
+    "url": "https://github.com/ZengHao2022"
+  },
+  "repository": "https://github.com/ZengHao2022/ppt-webui-live",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "提取这个 PPT 模板的配色和字体，并按模板风格做一页新汇报",
+    "把这张幻灯片截图重绘成清爽 Web-UI 风格的原生可编辑 PPT",
+    "用 ZCode 无框高级风实时制作一份 5 页主题演示文稿"
+  ]
+}

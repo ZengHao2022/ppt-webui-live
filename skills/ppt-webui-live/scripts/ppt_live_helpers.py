@@ -1,0 +1,742 @@
+"""Reusable Windows COM building blocks (v2.0) for fast live PowerPoint creation."""
+
+from __future__ import annotations
+
+import hashlib
+import tempfile
+import urllib.parse
+import urllib.request
+from pathlib import Path
+import win32com.client as win32
+
+# MS Office / PowerPoint COM constants
+MSO_SHAPE_RECTANGLE = 1
+MSO_SHAPE_ROUNDED_RECTANGLE = 5
+MSO_SHAPE_OVAL = 9
+MSO_TEXT_ORIENTATION_HORIZONTAL = 1
+MSO_SEND_TO_BACK = 1
+MSO_ANCHOR_TOP = 1
+MSO_ANCHOR_MIDDLE = 3
+MSO_TRUE = -1
+MSO_FALSE = 0
+PP_LAYOUT_BLANK = 12
+PP_ALIGN_LEFT = 1
+PP_ALIGN_CENTER = 2
+PP_ALIGN_RIGHT = 3
+
+# Standard 16:9 PowerPoint canvas dimensions in points (13.333 x 7.5 in)
+SLIDE_W = 960.0
+SLIDE_H = 540.0
+
+DEFAULT_FONT = "微软雅黑"
+
+# Built-in offline vector SVG icons (zero network delay)
+BUILTIN_SVGS: dict[str, str] = {
+    "clock": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="12" cy="12" r="9.5"/><polyline points="12 7 12 12 15.5 14"/></svg>'
+    ),
+    "star": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="{c}">'
+        '<path d="M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9z"/></svg>'
+    ),
+    "table": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">'
+        '<rect x="3" y="4" width="18" height="16" rx="2.5"/>'
+        '<line x1="3" y1="10" x2="21" y2="10"/>'
+        '<line x1="9.5" y1="10" x2="9.5" y2="20"/>'
+        '<line x1="15.5" y1="10" x2="15.5" y2="20"/></svg>'
+    ),
+    "lightbulb": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.8 10.6c.7.6 1.2 1.5 1.3 2.4h5c.1-.9.6-1.8 1.3-2.4A6 6 0 0 0 12 3z"/></svg>'
+    ),
+    "chevron": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">'
+        '<polyline points="9 6 15 12 9 18"/></svg>'
+    ),
+    "check": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="12" cy="12" r="9.5"/><polyline points="8.5 12.5 11 15 16 9.5"/></svg>'
+    ),
+    "warning": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M10.3 3.9L1.8 18.2A2 2 0 0 0 3.5 21h17a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0z"/>'
+        '<line x1="12" y1="9.5" x2="12" y2="13.5"/><circle cx="12" cy="17" r="0.8" fill="{c}"/></svg>'
+    ),
+    "chart": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+        '<line x1="4" y1="20" x2="20" y2="20"/>'
+        '<rect x="6" y="12" width="3" height="8" rx="1"/>'
+        '<rect x="11" y="7" width="3" height="13" rx="1"/>'
+        '<rect x="16" y="4" width="3" height="16" rx="1"/></svg>'
+    ),
+    "trend": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+        '<polyline points="3 17 9 11 13 15 21 7"/><polyline points="15 7 21 7 21 13"/></svg>'
+    ),
+    "users": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="9" cy="8" r="3.5"/><path d="M3 19.5c0-3 2.7-5 6-5s6 2 6 5"/>'
+        '<circle cx="16.5" cy="9" r="2.5"/><path d="M16.5 14.5c2.4.2 4.5 1.8 4.5 4.5"/></svg>'
+    ),
+    "target": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="{c}"/></svg>'
+    ),
+    "layers": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">'
+        '<polygon points="12 3 21 8 12 13 3 8 12 3"/>'
+        '<polyline points="3 12.5 12 17.5 21 12.5"/><polyline points="3 17 12 22 21 17"/></svg>'
+    ),
+    "doc": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/>'
+        '<polyline points="14 3 14 9 20 9"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></svg>'
+    ),
+    "shield": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M12 3l8 3.5v5.5c0 4.8-3.4 8.7-8 10-4.6-1.3-8-5.2-8-10V6.5L12 3z"/>'
+        '<polyline points="9 12 11 14 15.5 9.5"/></svg>'
+    ),
+    "info": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="12" cy="12" r="9.5"/><line x1="12" y1="11" x2="12" y2="16"/>'
+        '<circle cx="12" cy="8" r="0.8" fill="{c}"/></svg>'
+    ),
+    "arrow_right": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{c}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">'
+        '<line x1="4" y1="12" x2="19" y2="12"/><polyline points="13 6 19 12 13 18"/></svg>'
+    ),
+}
+
+
+def rgb_to_ole(r: int, g: int, b: int) -> int:
+    """Convert 0-255 RGB values to PowerPoint OLE BGR integer color."""
+    return r + (g << 8) + (b << 16)
+
+
+def hex_to_ole(hex_color: str) -> int:
+    """Convert '#RRGGBB' or 'RRGGBB' hex string to PowerPoint OLE BGR color."""
+    h = hex_color.lstrip("#")
+    return rgb_to_ole(int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+
+def disable_shadow(shape) -> None:
+    """Disable default PowerPoint drop shadow on an auto-shape."""
+    try:
+        shape.Shadow.Visible = MSO_FALSE
+    except Exception:
+        shape.Shadow.Type = 0
+
+
+def connect_ppt(visible: bool = True):
+    """Attach to a running PowerPoint instance or start a new one."""
+    try:
+        app = win32.GetActiveObject("PowerPoint.Application")
+    except Exception:
+        app = win32.Dispatch("PowerPoint.Application")
+    app.Visible = MSO_TRUE if visible else MSO_FALSE
+    return app
+
+
+def create_widescreen_presentation(app, with_window: bool = True):
+    """Create a blank 16:9 (960 x 540 pt) presentation."""
+    pres = app.Presentations.Add(WithWindow=MSO_TRUE if with_window else MSO_FALSE)
+    pres.PageSetup.SlideWidth = SLIDE_W
+    pres.PageSetup.SlideHeight = SLIDE_H
+    return pres
+
+
+def set_dual_font(
+    font_obj,
+    size: float = 13,
+    bold: bool = True,
+    color_hex: str = "#1E293B",
+    name: str = DEFAULT_FONT,
+) -> None:
+    """Set both Latin and FarEast fonts so Chinese never falls back to DengXian (bold by default)."""
+    font_obj.Name = name
+    font_obj.NameFarEast = name
+    font_obj.Size = size
+    font_obj.Bold = MSO_TRUE if bold else MSO_FALSE
+    font_obj.Color.RGB = hex_to_ole(color_hex)
+
+
+def add_textbox(
+    slide,
+    left: float,
+    top: float,
+    width: float,
+    height: float,
+    text: str,
+    *,
+    font_size: float = 13,
+    bold: bool = True,
+    color_hex: str = "#1E293B",
+    align: int = PP_ALIGN_LEFT,
+    line_spacing: float = 1.2,
+    space_after: float = 4,
+    anchor: int = MSO_ANCHOR_TOP,
+    font_name: str = DEFAULT_FONT,
+):
+    """Add a cleanly formatted horizontal textbox with dual fonts."""
+    tb = slide.Shapes.AddTextbox(MSO_TEXT_ORIENTATION_HORIZONTAL, left, top, width, height)
+    tf = tb.TextFrame
+    tf.WordWrap = MSO_TRUE
+    tf.MarginLeft = 2
+    tf.MarginRight = 2
+    tf.MarginTop = 2
+    tf.MarginBottom = 2
+    tf.VerticalAnchor = anchor
+    tr = tf.TextRange
+    tr.Text = text
+    for i in range(1, tr.Paragraphs().Count + 1):
+        p = tr.Paragraphs(i)
+        p.ParagraphFormat.Alignment = align
+        p.ParagraphFormat.SpaceWithin = line_spacing
+        p.ParagraphFormat.SpaceAfter = space_after
+        set_dual_font(p.Font, size=font_size, bold=bold, color_hex=color_hex, name=font_name)
+    return tb
+
+
+def add_card_box(
+    slide,
+    left: float,
+    top: float,
+    width: float,
+    height: float,
+    *,
+    bg_hex: str = "#FFFFFF",
+    border_hex: str | None = "#D5DFE8",
+    border_weight: float = 1.0,
+    radius: float = 0.04,
+):
+    """Draw a flat modern card container (rounded or sharp rectangle) without shadow."""
+    shape_type = MSO_SHAPE_ROUNDED_RECTANGLE if radius > 0 else MSO_SHAPE_RECTANGLE
+    card = slide.Shapes.AddShape(shape_type, left, top, width, height)
+    if radius > 0:
+        card.Adjustments[1] = radius
+    card.Fill.Solid()
+    card.Fill.ForeColor.RGB = hex_to_ole(bg_hex)
+    if border_hex:
+        card.Line.Visible = MSO_TRUE
+        card.Line.ForeColor.RGB = hex_to_ole(border_hex)
+        card.Line.Weight = border_weight
+    else:
+        card.Line.Visible = MSO_FALSE
+    disable_shadow(card)
+    return card
+
+
+def add_pill_badge(
+    slide,
+    left: float,
+    top: float,
+    width: float,
+    height: float,
+    text: str,
+    *,
+    bg_hex: str = "#007FB4",
+    border_hex: str | None = None,
+    text_hex: str = "#FFFFFF",
+    font_size: float = 10.5,
+    bold: bool = True,
+    align: int = PP_ALIGN_CENTER,
+    margin_left: float = 10,
+    margin_right: float = 10,
+):
+    """Draw a fully rounded pill badge (Adjustments[1] = 0.5)."""
+    pill = slide.Shapes.AddShape(MSO_SHAPE_ROUNDED_RECTANGLE, left, top, width, height)
+    pill.Adjustments[1] = 0.5
+    pill.Fill.Solid()
+    pill.Fill.ForeColor.RGB = hex_to_ole(bg_hex)
+    if border_hex:
+        pill.Line.Visible = MSO_TRUE
+        pill.Line.ForeColor.RGB = hex_to_ole(border_hex)
+        pill.Line.Weight = 1.0
+    else:
+        pill.Line.Visible = MSO_FALSE
+    disable_shadow(pill)
+
+    tf = pill.TextFrame
+    tf.WordWrap = MSO_TRUE
+    tf.VerticalAnchor = MSO_ANCHOR_MIDDLE
+    tf.MarginLeft = margin_left
+    tf.MarginRight = margin_right
+    tf.MarginTop = 2
+    tf.MarginBottom = 2
+    tr = tf.TextRange
+    tr.Text = text
+    tr.ParagraphFormat.Alignment = align
+    set_dual_font(tr.Font, size=font_size, bold=bold, color_hex=text_hex)
+    return pill
+
+
+def add_header_banner(
+    slide,
+    title: str,
+    *,
+    badge_text: str = "",
+    bg_hex: str = "#1F5378",
+    accent_hex: str = "#5FA7D7",
+    badge_bg_hex: str = "#007FB4",
+    left: float = 28,
+    top: float = 16,
+    width: float = 904,
+    height: float = 46,
+) -> None:
+    """Draw a top banner with a left accent stripe, left-aligned title, and optional pill."""
+    accent_w = 7.0
+    accent = slide.Shapes.AddShape(MSO_SHAPE_RECTANGLE, left, top, accent_w, height)
+    accent.Fill.Solid()
+    accent.Fill.ForeColor.RGB = hex_to_ole(accent_hex)
+    accent.Line.Visible = MSO_FALSE
+    disable_shadow(accent)
+
+    bar = slide.Shapes.AddShape(
+        MSO_SHAPE_RECTANGLE, left + accent_w, top, width - accent_w, height
+    )
+    bar.Fill.Solid()
+    bar.Fill.ForeColor.RGB = hex_to_ole(bg_hex)
+    bar.Line.Visible = MSO_FALSE
+    disable_shadow(bar)
+
+    tf = bar.TextFrame
+    tf.VerticalAnchor = MSO_ANCHOR_MIDDLE
+    tf.MarginLeft = 18
+    tf.MarginRight = 200 if badge_text else 18
+    tr = tf.TextRange
+    tr.Text = title
+    tr.ParagraphFormat.Alignment = PP_ALIGN_LEFT
+    set_dual_font(tr.Font, size=19.5, bold=True, color_hex="#FFFFFF")
+
+    if badge_text:
+        pill_w = min(210.0, max(130.0, len(badge_text) * 11.5 + 24))
+        add_pill_badge(
+            slide,
+            left + width - pill_w - 14,
+            top + (height - 26) / 2,
+            pill_w,
+            26,
+            badge_text,
+            bg_hex=badge_bg_hex,
+            border_hex=accent_hex,
+            font_size=10.5,
+        )
+
+
+def add_left_accent_card(
+    slide,
+    left: float,
+    top: float,
+    width: float,
+    height: float,
+    accent_hex: str,
+    title: str,
+    bullets: list[str],
+    *,
+    line_w: float = 12.0,
+    card_bg_hex: str = "#F8FAFC",
+    border_hex: str = "#D7E0EA",
+    title_hex: str = "#1F5378",
+    body_hex: str = "#2D3748",
+    title_size: float = 16,
+    body_size: float = 12.5,
+    body_bold: bool = True,
+    font_name: str = DEFAULT_FONT,
+):
+    """Draw a CSS left-border rounded card using capsule + rectangle overlay and group them."""
+    shp_line = slide.Shapes.AddShape(
+        MSO_SHAPE_ROUNDED_RECTANGLE, left, top, line_w, height
+    )
+    shp_line.Adjustments[1] = 0.5
+    shp_line.Fill.Solid()
+    shp_line.Fill.ForeColor.RGB = hex_to_ole(accent_hex)
+    shp_line.Line.Visible = MSO_FALSE
+    disable_shadow(shp_line)
+    shp_line.ZOrder(MSO_SEND_TO_BACK)
+
+    card_left = left + (line_w / 3.0)
+    card_width = width - (line_w / 3.0)
+    shp_card = slide.Shapes.AddShape(
+        MSO_SHAPE_RECTANGLE, card_left, top, card_width, height
+    )
+    shp_card.Fill.Solid()
+    shp_card.Fill.ForeColor.RGB = hex_to_ole(card_bg_hex)
+    shp_card.Line.Visible = MSO_TRUE
+    shp_card.Line.ForeColor.RGB = hex_to_ole(border_hex)
+    shp_card.Line.Weight = 1.0
+    disable_shadow(shp_card)
+
+    tf = shp_card.TextFrame
+    tf.WordWrap = MSO_TRUE
+    tf.MarginLeft = 18
+    tf.MarginRight = 16
+    tf.MarginTop = 14
+    tf.MarginBottom = 12
+    tf.VerticalAnchor = MSO_ANCHOR_TOP
+
+    tr = tf.TextRange
+    tr.Text = title + ("\r" + "\r".join(f"\u2022  {b}" for b in bullets) if bullets else "")
+
+    p_title = tr.Paragraphs(1)
+    p_title.ParagraphFormat.Alignment = PP_ALIGN_LEFT
+    p_title.ParagraphFormat.SpaceWithin = 1.2
+    p_title.ParagraphFormat.SpaceAfter = 8
+    set_dual_font(p_title.Font, size=title_size, bold=True, color_hex=title_hex, name=font_name)
+
+    for i in range(2, tr.Paragraphs().Count + 1):
+        p = tr.Paragraphs(i)
+        p.ParagraphFormat.Alignment = PP_ALIGN_LEFT
+        p.ParagraphFormat.SpaceWithin = 1.2
+        p.ParagraphFormat.SpaceAfter = 6
+        set_dual_font(p.Font, size=body_size, bold=body_bold, color_hex=body_hex, name=font_name)
+
+    return slide.Shapes.Range([shp_line.Name, shp_card.Name]).Group()
+
+
+def add_styled_table(
+    slide,
+    left: float,
+    top: float,
+    col_widths: list[float],
+    headers: list[str],
+    rows: list[list[str]],
+    *,
+    header_height: float = 28.0,
+    row_height: float = 26.0,
+    header_bg_hex: str = "#007FB4",
+    row_odd_hex: str = "#F8FBFD",
+    row_even_hex: str = "#EEF4F9",
+    border_hex: str = "#FFFFFF",
+    col_aligns: list[int] | None = None,
+    highlight_cols: dict[int, tuple[str, str, str, bool]] | None = None,
+    font_size: float = 11.5,
+    header_font_size: float = 12.0,
+    body_bold: bool = True,
+):
+    """Build a native PowerPoint table via COM with clean borders and dual fonts.
+
+    highlight_cols maps 0-based column index -> (odd_bg_hex, even_bg_hex, text_hex, bold).
+    """
+    n_rows = 1 + len(rows)
+    n_cols = len(headers)
+    total_w = sum(col_widths)
+    total_h = header_height + row_height * len(rows)
+
+    tbl_shape = slide.Shapes.AddTable(n_rows, n_cols, left, top, total_w, total_h)
+    table = tbl_shape.table if hasattr(tbl_shape, "table") else tbl_shape.Table
+    for idx, w in enumerate(col_widths, start=1):
+        table.Columns(idx).Width = w
+
+    aligns = col_aligns or [PP_ALIGN_LEFT] * n_cols
+    border_ole = hex_to_ole(border_hex)
+
+    def _style_cell(cell, text: str, bg_hex: str, fg_hex: str, size: float, bold: bool, align: int) -> None:
+        shp = cell.Shape
+        shp.Fill.Solid()
+        shp.Fill.ForeColor.RGB = hex_to_ole(bg_hex)
+        tf = shp.TextFrame
+        tf.VerticalAnchor = MSO_ANCHOR_MIDDLE
+        tf.MarginLeft = 8
+        tf.MarginRight = 8
+        tf.MarginTop = 3
+        tf.MarginBottom = 3
+        tr = tf.TextRange
+        tr.Text = text
+        for p_idx in range(1, tr.Paragraphs().Count + 1):
+            p = tr.Paragraphs(p_idx)
+            p.ParagraphFormat.Alignment = align
+            p.ParagraphFormat.SpaceWithin = 1.15
+            set_dual_font(p.Font, size=size, bold=bold, color_hex=fg_hex)
+        for b_idx in (1, 2, 3, 4):  # top, left, bottom, right
+            b = cell.Borders(b_idx)
+            b.ForeColor.RGB = border_ole
+            b.Weight = 1.0
+
+    table.Rows(1).Height = header_height
+    for c_idx, h_text in enumerate(headers):
+        _style_cell(table.Cell(1, c_idx + 1), h_text, header_bg_hex, "#FFFFFF", header_font_size, True, aligns[c_idx])
+
+    for r_idx, row in enumerate(rows, start=2):
+        table.Rows(r_idx).Height = row_height
+        is_odd = (r_idx % 2 == 0)
+        for c_idx, val in enumerate(row):
+            if highlight_cols and c_idx in highlight_cols:
+                odd_bg, even_bg, fg_hex, is_bold = highlight_cols[c_idx]
+                bg_hex = odd_bg if is_odd else even_bg
+            else:
+                bg_hex = row_odd_hex if is_odd else row_even_hex
+                fg_hex = "#1E293B"
+                is_bold = body_bold
+            _style_cell(table.Cell(r_idx, c_idx + 1), val, bg_hex, fg_hex, font_size, is_bold, aligns[c_idx])
+
+    return tbl_shape
+
+
+def add_timeline(
+    slide,
+    left: float,
+    top: float,
+    width: float,
+    nodes: list[tuple[str, str]],
+    *,
+    rail_hex: str = "#CBE2F0",
+    node_hex: str = "#007FB4",
+    highlight_idx: int | None = None,
+    highlight_hex: str = "#F59E0B",
+) -> None:
+    """Draw a horizontal milestone timeline with circular nodes and labels."""
+    count = len(nodes)
+    if count == 0:
+        return
+    rail_y = top + 20
+    pad_x = 46.0
+    span_w = max(80.0, width - pad_x * 2)
+    rail = slide.Shapes.AddShape(MSO_SHAPE_RECTANGLE, left + pad_x, rail_y, span_w, 4)
+    rail.Fill.Solid()
+    rail.Fill.ForeColor.RGB = hex_to_ole(rail_hex)
+    rail.Line.Visible = MSO_FALSE
+    disable_shadow(rail)
+
+    step = span_w / max(1, count - 1)
+    for idx, (year_label, desc_label) in enumerate(nodes):
+        cx = left + pad_x + (step * idx if count > 1 else span_w / 2)
+        is_hi = highlight_idx == idx
+        color = highlight_hex if is_hi else node_hex
+        dia = 18.0 if is_hi else 14.0
+        dot = slide.Shapes.AddShape(
+            MSO_SHAPE_OVAL, cx - dia / 2, rail_y + 2 - dia / 2, dia, dia
+        )
+        dot.Fill.Solid()
+        dot.Fill.ForeColor.RGB = hex_to_ole(color)
+        dot.Line.Visible = MSO_TRUE
+        dot.Line.ForeColor.RGB = hex_to_ole("#FFFFFF")
+        dot.Line.Weight = 2.0
+        disable_shadow(dot)
+
+        add_textbox(
+            slide,
+            cx - 56,
+            top - 6,
+            112,
+            22,
+            year_label,
+            font_size=12.5 if is_hi else 11.5,
+            bold=True,
+            color_hex=color if is_hi else "#1F5378",
+            align=PP_ALIGN_CENTER,
+        )
+        add_textbox(
+            slide,
+            cx - 64,
+            rail_y + 14,
+            128,
+            34,
+            desc_label,
+            font_size=10.5,
+            bold=True,
+            color_hex="#92400E" if is_hi else "#334155",
+            align=PP_ALIGN_CENTER,
+        )
+
+
+def _recolor_svg(svg_text: str, color_hex: str) -> str:
+    """Inject or replace color in downloaded SVG text so icons match the slide palette."""
+    clean_hex = "#" + color_hex.lstrip("#")
+    if "currentColor" in svg_text:
+        return svg_text.replace("currentColor", clean_hex)
+    if "<svg " in svg_text and 'fill="' not in svg_text.split(">", 1)[0]:
+        return svg_text.replace("<svg ", f'<svg fill="{clean_hex}" ', 1)
+    return svg_text
+
+
+def fetch_icon_svg(
+    name: str,
+    color_hex: str = "#007FB4",
+    *,
+    timeout: float = 2.5,
+    custom_url: str | None = None,
+) -> Path:
+    """Resolve an SVG icon with local cache, fast multi-CDN fallback, and safe timeout.
+
+    Order:
+    1. Cached file in %TEMP%
+    2. Explicit custom_url (if provided, e.g. Office CDN URL) with strict timeout
+    3. Built-in offline SVGs (instant, 0ms) if name matches
+    4. Fast CDN mirrors (jsDelivr FA6 Solid -> Lucide -> Tabler -> Bootstrap Icons)
+    5. Office CDN / Iconify (strict short timeout, skip quickly if blocked/slow)
+    6. Fallback to built-in 'star' / 'info' icon so slide generation never crashes.
+    """
+    clean_hex = "#" + color_hex.lstrip("#")
+    hex_tag = clean_hex.lstrip("#")
+    slug = name.strip().lower().replace("_", "-")
+
+    cache_key = hashlib.md5(f"{custom_url or slug}:{clean_hex}".encode("utf-8")).hexdigest()[:12]
+    cache_path = Path(tempfile.gettempdir()) / f"ppt_icon_{slug}_{hex_tag}_{cache_key}.svg"
+    if cache_path.exists():
+        return cache_path
+
+    def _try_fetch(url: str) -> str | None:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="ignore")
+                if "<svg" in raw:
+                    return _recolor_svg(raw, clean_hex)
+        except Exception:
+            return None
+        return None
+
+    if custom_url:
+        svg = _try_fetch(custom_url)
+        if svg:
+            cache_path.write_text(svg, encoding="utf-8")
+            return cache_path
+
+    if name in BUILTIN_SVGS:
+        return _write_builtin_svg(name, clean_hex)
+
+    candidates = [
+        f"https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6/svgs/solid/{slug}.svg",
+        f"https://cdn.jsdelivr.net/npm/lucide-static@latest/icons/{slug}.svg",
+        f"https://cdn.jsdelivr.net/npm/@tabler/icons@latest/icons/outline/{slug}.svg",
+        f"https://cdn.jsdelivr.net/npm/bootstrap-icons@latest/icons/{slug}.svg",
+        f"https://cdn.hubblecontent.osi.office.net/icons/publish/icons_{slug}/{slug}.svg",
+        f"https://api.iconify.design/fa6-solid:{slug}.svg?color={urllib.parse.quote(clean_hex, safe='')}",
+    ]
+    for url in candidates:
+        svg = _try_fetch(url)
+        if svg:
+            cache_path.write_text(svg, encoding="utf-8")
+            return cache_path
+
+    # Ultimate safe fallback: never abort slide creation over an icon
+    return _write_builtin_svg("info", clean_hex)
+
+
+def _write_builtin_svg(name: str, color_hex: str) -> Path:
+    """Write a built-in SVG icon to %TEMP% cache."""
+    clean_hex = "#" + color_hex.lstrip("#")
+    svg_text = BUILTIN_SVGS[name].format(c=clean_hex)
+    cache_path = Path(tempfile.gettempdir()) / f"ppt_builtin_{name}_{clean_hex.lstrip('#')}.svg"
+    if not cache_path.exists():
+        cache_path.write_text(svg_text, encoding="utf-8")
+    return cache_path
+
+
+def add_svg_icon(
+    slide,
+    name: str,
+    left: float,
+    top: float,
+    size: float = 20.0,
+    color_hex: str = "#007FB4",
+    *,
+    timeout: float = 2.5,
+    custom_url: str | None = None,
+):
+    """Insert a colorized SVG vector icon (built-in or multi-CDN with safe fallback)."""
+    svg_path = fetch_icon_svg(name, color_hex=color_hex, timeout=timeout, custom_url=custom_url)
+    return slide.Shapes.AddPicture(
+        str(svg_path), LinkToFile=MSO_FALSE, SaveWithDocument=MSO_TRUE, Left=left, Top=top, Width=size, Height=size
+    )
+
+
+def set_slide_bg(slide, bg_hex: str) -> None:
+    """Set a clean solid background color on a slide (useful for dark covers/closings)."""
+    slide.FollowMasterBackground = MSO_FALSE
+    bg_fill = slide.Background.Fill
+    bg_fill.Solid()
+    bg_fill.ForeColor.RGB = hex_to_ole(bg_hex)
+
+
+def add_hairline(
+    slide,
+    left: float,
+    top: float,
+    width: float,
+    *,
+    color_hex: str = "#E2E8F0",
+    weight: float = 0.75,
+):
+    """Draw a subtle 1px-style horizontal divider for container-free grouping."""
+    line = slide.Shapes.AddLine(left, top, left + width, top)
+    line.Line.ForeColor.RGB = hex_to_ole(color_hex)
+    line.Line.Weight = weight
+    disable_shadow(line)
+    return line
+
+
+def add_tinted_band(
+    slide,
+    top: float,
+    height: float,
+    *,
+    bg_hex: str = "#F1F5F9",
+    left: float = 0.0,
+    width: float = SLIDE_W,
+):
+    """Draw a full-bleed subtle horizontal band (no border, no shadow, no rounding)."""
+    band = slide.Shapes.AddShape(MSO_SHAPE_RECTANGLE, left, top, width, height)
+    band.Fill.Solid()
+    band.Fill.ForeColor.RGB = hex_to_ole(bg_hex)
+    band.Line.Visible = MSO_FALSE
+    disable_shadow(band)
+    return band
+
+
+def add_clean_header(
+    slide,
+    title: str,
+    *,
+    num_label: str = "",
+    subtitle: str = "",
+    num_hex: str = "#007FB4",
+    title_hex: str = "#1E293B",
+    sub_hex: str = "#475569",
+    left: float = 36.0,
+    top: float = 28.0,
+    width: float = 888.0,
+    font_name: str = DEFAULT_FONT,
+) -> None:
+    """Draw a frameless editorial slide header (optional section number + title + takeaway line)."""
+    title_x = left
+    if num_label:
+        add_textbox(
+            slide, left, top, 52, 36, num_label,
+            font_size=24, bold=True, color_hex=num_hex, font_name=font_name,
+        )
+        title_x = left + 54
+    add_textbox(
+        slide, title_x, top, width - (title_x - left), 38, title,
+        font_size=26, bold=True, color_hex=title_hex, font_name=font_name,
+    )
+    if subtitle:
+        add_textbox(
+            slide, left, top + 46, width, 28, subtitle,
+            font_size=15, bold=True, color_hex=sub_hex, font_name=font_name,
+        )
+
+
+def export_slide_png(slide, out_path: Path, width: int = 1280, height: int = 720) -> Path:
+    """Export a single slide to PNG using PowerPoint's native render engine (~0.24s)."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    slide.Export(str(out_path), "PNG", width, height)
+    return out_path
