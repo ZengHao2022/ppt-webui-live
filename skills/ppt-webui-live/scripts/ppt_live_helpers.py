@@ -419,12 +419,15 @@ def add_styled_table(
     headers: list[str],
     rows: list[list[str]],
     *,
+    style: str = "modern",
     header_height: float = 28.0,
     row_height: float = 26.0,
     header_bg_hex: str = "#007FB4",
+    header_fg_hex: str | None = None,
     row_odd_hex: str = "#F8FBFD",
     row_even_hex: str = "#EEF4F9",
     border_hex: str = "#FFFFFF",
+    rule_hex: str = "#1E293B",
     col_aligns: list[int] | None = None,
     highlight_cols: dict[int, tuple[str, str, str, bool]] | None = None,
     font_size: float = 11.5,
@@ -433,22 +436,50 @@ def add_styled_table(
 ):
     """Build a native PowerPoint table via COM with clean borders and dual fonts.
 
+    style:
+      - "modern" (default): solid colored header + subtle zebra rows + crisp cell borders.
+      - "three_line": academic 3-line table (thick top/bottom rules, thin header rule, no vertical lines).
     highlight_cols maps 0-based column index -> (odd_bg_hex, even_bg_hex, text_hex, bold).
     """
     n_rows = 1 + len(rows)
     n_cols = len(headers)
     total_w = sum(col_widths)
     total_h = header_height + row_height * len(rows)
+    is_three = style == "three_line"
 
     tbl_shape = slide.Shapes.AddTable(n_rows, n_cols, left, top, total_w, total_h)
     table = tbl_shape.table if hasattr(tbl_shape, "table") else tbl_shape.Table
     for idx, w in enumerate(col_widths, start=1):
         table.Columns(idx).Width = w
 
-    aligns = col_aligns or [PP_ALIGN_LEFT] * n_cols
+    aligns = col_aligns or ([PP_ALIGN_CENTER] * n_cols if is_three else [PP_ALIGN_LEFT] * n_cols)
     border_ole = hex_to_ole(border_hex)
+    rule_ole = hex_to_ole(rule_hex)
 
-    def _style_cell(cell, text: str, bg_hex: str, fg_hex: str, size: float, bold: bool, align: int) -> None:
+    def _hide_border(b) -> None:
+        try:
+            b.Visible = MSO_FALSE
+        except Exception:
+            b.Transparency = 1.0
+
+    def _set_border(b, color_ole: int, weight: float) -> None:
+        try:
+            b.Visible = MSO_TRUE
+        except Exception:
+            pass
+        b.ForeColor.RGB = color_ole
+        b.Weight = weight
+
+    def _style_cell(
+        cell,
+        text: str,
+        bg_hex: str,
+        fg_hex: str,
+        size: float,
+        bold: bool,
+        align: int,
+        row_num: int,
+    ) -> None:
         shp = cell.Shape
         shp.Fill.Solid()
         shp.Fill.ForeColor.RGB = hex_to_ole(bg_hex)
@@ -465,14 +496,35 @@ def add_styled_table(
             p.ParagraphFormat.Alignment = align
             p.ParagraphFormat.SpaceWithin = 1.15
             set_dual_font(p.Font, size=size, bold=bold, color_hex=fg_hex)
-        for b_idx in (1, 2, 3, 4):  # top, left, bottom, right
-            b = cell.Borders(b_idx)
-            b.ForeColor.RGB = border_ole
-            b.Weight = 1.0
+
+        if is_three:
+            # 1=top, 2=left, 3=bottom, 4=right
+            _hide_border(cell.Borders(2))
+            _hide_border(cell.Borders(4))
+            if row_num == 1:
+                _set_border(cell.Borders(1), rule_ole, 1.5)
+                _set_border(cell.Borders(3), rule_ole, 0.9)
+            elif row_num == n_rows:
+                _hide_border(cell.Borders(1))
+                _set_border(cell.Borders(3), rule_ole, 1.5)
+            else:
+                _hide_border(cell.Borders(1))
+                _hide_border(cell.Borders(3))
+        else:
+            for b_idx in (1, 2, 3, 4):
+                _set_border(cell.Borders(b_idx), border_ole, 1.0)
+
+    eff_header_bg = "#F1F5F9" if (is_three and header_bg_hex == "#007FB4") else header_bg_hex
+    eff_header_fg = header_fg_hex or ("#1E293B" if is_three else "#FFFFFF")
+    eff_odd = "#FFFFFF" if (is_three and row_odd_hex == "#F8FBFD") else row_odd_hex
+    eff_even = "#EFF6FF" if (is_three and row_even_hex == "#EEF4F9") else row_even_hex
 
     table.Rows(1).Height = header_height
     for c_idx, h_text in enumerate(headers):
-        _style_cell(table.Cell(1, c_idx + 1), h_text, header_bg_hex, "#FFFFFF", header_font_size, True, aligns[c_idx])
+        _style_cell(
+            table.Cell(1, c_idx + 1), h_text, eff_header_bg, eff_header_fg,
+            header_font_size, True, aligns[c_idx], row_num=1,
+        )
 
     for r_idx, row in enumerate(rows, start=2):
         table.Rows(r_idx).Height = row_height
@@ -482,10 +534,13 @@ def add_styled_table(
                 odd_bg, even_bg, fg_hex, is_bold = highlight_cols[c_idx]
                 bg_hex = odd_bg if is_odd else even_bg
             else:
-                bg_hex = row_odd_hex if is_odd else row_even_hex
+                bg_hex = eff_odd if is_odd else eff_even
                 fg_hex = "#1E293B"
                 is_bold = body_bold
-            _style_cell(table.Cell(r_idx, c_idx + 1), val, bg_hex, fg_hex, font_size, is_bold, aligns[c_idx])
+            _style_cell(
+                table.Cell(r_idx, c_idx + 1), val, bg_hex, fg_hex,
+                font_size, is_bold, aligns[c_idx], row_num=r_idx,
+            )
 
     return tbl_shape
 
@@ -711,28 +766,280 @@ def add_clean_header(
     num_hex: str = "#007FB4",
     title_hex: str = "#1E293B",
     sub_hex: str = "#475569",
+    title_size: float = 26.0,
+    sub_size: float = 15.0,
     left: float = 36.0,
-    top: float = 28.0,
+    top: float = 26.0,
     width: float = 888.0,
     font_name: str = DEFAULT_FONT,
 ) -> None:
-    """Draw a frameless editorial slide header (optional section number + title + takeaway line)."""
-    title_x = left
+    """Draw a frameless editorial header with unified single-textbox baseline (zero WPS/PPT drift)."""
+    full_title = f"{num_label}  {title}" if num_label else title
+    tb = slide.Shapes.AddTextbox(MSO_TEXT_ORIENTATION_HORIZONTAL, left, top, width, 40)
+    tf = tb.TextFrame
+    tf.WordWrap = MSO_TRUE
+    tf.MarginLeft = 0
+    tf.MarginRight = 0
+    tf.MarginTop = 0
+    tf.MarginBottom = 0
+    tf.VerticalAnchor = MSO_ANCHOR_MIDDLE
+    tr = tf.TextRange
+    tr.Text = full_title
+    tr.ParagraphFormat.Alignment = PP_ALIGN_LEFT
+    set_dual_font(tr.Font, size=title_size, bold=True, color_hex=title_hex, name=font_name)
     if num_label:
-        add_textbox(
-            slide, left, top, 52, 36, num_label,
-            font_size=24, bold=True, color_hex=num_hex, font_name=font_name,
-        )
-        title_x = left + 54
-    add_textbox(
-        slide, title_x, top, width - (title_x - left), 38, title,
-        font_size=26, bold=True, color_hex=title_hex, font_name=font_name,
-    )
+        num_seg = tr.Characters(1, len(num_label))
+        set_dual_font(num_seg.Font, size=title_size, bold=True, color_hex=num_hex, name=font_name)
+
     if subtitle:
         add_textbox(
-            slide, left, top + 46, width, 28, subtitle,
-            font_size=15, bold=True, color_hex=sub_hex, font_name=font_name,
+            slide, left, top + 46, width, 28, subtitle.rstrip("。"),
+            font_size=sub_size, bold=True, color_hex=sub_hex, font_name=font_name,
         )
+
+
+def add_bullet_heading(
+    slide,
+    left: float,
+    top: float,
+    width: float,
+    title: str,
+    desc: str = "",
+    *,
+    bullet_char: str = "●",
+    bullet_hex: str = "#007FB4",
+    title_hex: str = "#1E293B",
+    desc_hex: str = "#475569",
+    title_size: float = 16.0,
+    desc_size: float = 13.0,
+    desc_height: float = 54.0,
+    font_name: str = DEFAULT_FONT,
+):
+    """Draw an inline colored bullet + heading in ONE textbox (100% aligned in PowerPoint & WPS)."""
+    head_text = f"{bullet_char}  {title.rstrip('。')}"
+    tb = slide.Shapes.AddTextbox(MSO_TEXT_ORIENTATION_HORIZONTAL, left, top, width, 28)
+    tf = tb.TextFrame
+    tf.WordWrap = MSO_TRUE
+    tf.MarginLeft = 0
+    tf.MarginRight = 0
+    tf.MarginTop = 0
+    tf.MarginBottom = 0
+    tf.VerticalAnchor = MSO_ANCHOR_MIDDLE
+    tr = tf.TextRange
+    tr.Text = head_text
+    tr.ParagraphFormat.Alignment = PP_ALIGN_LEFT
+    set_dual_font(tr.Font, size=title_size, bold=True, color_hex=title_hex, name=font_name)
+    b_seg = tr.Characters(1, len(bullet_char))
+    set_dual_font(b_seg.Font, size=max(10.0, title_size - 3.0), bold=True, color_hex=bullet_hex, name=font_name)
+
+    if desc:
+        add_textbox(
+            slide, left + 18, top + 30, max(40.0, width - 18), desc_height,
+            desc.rstrip("。"),
+            font_size=desc_size, bold=True, color_hex=desc_hex,
+            line_spacing=1.35, font_name=font_name,
+        )
+    return tb
+
+
+def add_takeaway_pill(
+    slide,
+    left: float,
+    top: float,
+    width: float,
+    height: float,
+    text: str,
+    *,
+    bg_hex: str = "#0F4C81",
+    text_hex: str = "#FFFFFF",
+    font_size: float = 14.5,
+    align: int = PP_ALIGN_CENTER,
+    radius: float = 0.25,
+    font_name: str = DEFAULT_FONT,
+):
+    """Draw a flat, high-contrast conclusion bar (ideal beneath charts or academic tables)."""
+    shp = slide.Shapes.AddShape(MSO_SHAPE_ROUNDED_RECTANGLE, left, top, width, height)
+    shp.Adjustments[1] = radius
+    shp.Fill.Solid()
+    shp.Fill.ForeColor.RGB = hex_to_ole(bg_hex)
+    shp.Line.Visible = MSO_FALSE
+    disable_shadow(shp)
+
+    tf = shp.TextFrame
+    tf.WordWrap = MSO_TRUE
+    tf.VerticalAnchor = MSO_ANCHOR_MIDDLE
+    tf.MarginLeft = 18
+    tf.MarginRight = 18
+    tf.MarginTop = 4
+    tf.MarginBottom = 4
+    tr = tf.TextRange
+    tr.Text = text.rstrip("。")
+    tr.ParagraphFormat.Alignment = align
+    set_dual_font(tr.Font, size=font_size, bold=True, color_hex=text_hex, name=font_name)
+    return shp
+
+
+def _style_chart_font2(f2, size: float, color_hex: str, font_name: str = DEFAULT_FONT) -> None:
+    """Safely style PowerPoint COM Font2 objects (ChartTitle / DataLabels TextFrame2)."""
+    f2.Name = font_name
+    f2.NameFarEast = font_name
+    f2.Size = size
+    f2.Bold = MSO_TRUE
+    f2.Fill.Visible = MSO_TRUE
+    f2.Fill.Solid()
+    f2.Fill.ForeColor.RGB = hex_to_ole(color_hex)
+
+
+def _normalize_excel_numfmt(fmt: str) -> str:
+    """Prevent Chinese Windows Excel from turning '$' into '¥' in chart data labels."""
+    if fmt.startswith("$") and not fmt.startswith("[$$-409]"):
+        return "[$$-409]" + fmt[1:]
+    return fmt
+
+
+def add_native_chart(
+    slide,
+    left: float,
+    top: float,
+    width: float,
+    height: float,
+    categories: list[str],
+    series_data: list[tuple[str, list[float]]],
+    *,
+    chart_type: str = "column",
+    title: str = "",
+    palette: list[str] | None = None,
+    highlight_point_idx: int | None = None,
+    highlight_hex: str = "#F59E0B",
+    number_format: str = "",
+    max_scale: float | None = None,
+    show_legend: bool | None = None,
+    show_values: bool = True,
+    font_name: str = DEFAULT_FONT,
+):
+    """Insert a clean, natively editable PowerPoint chart via COM (safe on Chinese Office).
+
+    Note: PowerPoint COM's AddChart2 requires a windowed presentation (with_window=True).
+    chart_type: "column" | "bar" | "line" | "line_markers"
+    series_data: [(series_name, [v1, v2, ...]), ...]
+    highlight_point_idx: 0-based (supports negative index like -1 for last bar) on single-series charts.
+    """
+    type_map = {
+        "column": 51,        # xlColumnClustered
+        "bar": 57,           # xlBarClustered
+        "line": 4,           # xlLine
+        "line_markers": 65,  # xlLineMarkers
+    }
+    xl_type = type_map.get(chart_type, 51)
+    colors = palette or ["#1A73E8", "#0F766E", "#6366F1", "#D97706", "#DC2626"]
+
+    chart_shape = slide.Shapes.AddChart2(-1, xl_type, left, top, width, height)
+    chart = chart_shape.Chart
+    cd = chart.ChartData
+    cd.Activate()
+    wb = cd.Workbook
+    ws = wb.Worksheets(1)
+
+    ws.Range("A1:Z50").ClearContents()
+    # Critical: keep A1 blank and Column A formatted as text '@' so numeric years stay category labels
+    ws.Range("A1").Value = None
+    for s_idx, (s_name, _) in enumerate(series_data, start=2):
+        ws.Cells(1, s_idx).Value = s_name
+    for r_idx, cat in enumerate(categories, start=2):
+        ws.Cells(r_idx, 1).NumberFormat = "@"
+        ws.Cells(r_idx, 1).Value = str(cat)
+        for s_idx, (_, vals) in enumerate(series_data, start=2):
+            ws.Cells(r_idx, s_idx).Value = vals[r_idx - 2]
+
+    last_col_letter = chr(ord("A") + len(series_data))
+    last_row = 1 + len(categories)
+    chart.SetSourceData(f"Sheet1!$A$1:${last_col_letter}${last_row}")
+    wb.Close(True)
+
+    # Clean flat canvas
+    chart.ChartArea.Format.Fill.Solid()
+    chart.ChartArea.Format.Fill.ForeColor.RGB = hex_to_ole("#FFFFFF")
+    chart.ChartArea.Format.Line.Visible = MSO_FALSE
+    chart.PlotArea.Format.Fill.Visible = MSO_FALSE
+
+    if title:
+        chart.HasTitle = True
+        chart.ChartTitle.Text = title
+        _style_chart_font2(chart.ChartTitle.Format.TextFrame2.TextRange.Font, 13.5, "#1E293B", font_name)
+    else:
+        chart.HasTitle = False
+
+    legend_on = (len(series_data) > 1) if show_legend is None else show_legend
+    chart.HasLegend = legend_on
+    if legend_on:
+        chart.Legend.Position = -4107  # xlLegendPositionBottom
+        chart.Legend.Font.Name = font_name
+        chart.Legend.Font.Size = 10.5
+        chart.Legend.Font.Bold = MSO_TRUE
+        chart.Legend.Font.Color = hex_to_ole("#475569")
+
+    eff_fmt = _normalize_excel_numfmt(number_format) if number_format else ""
+    hi_idx = None
+    if highlight_point_idx is not None and len(categories) > 0:
+        hi_idx = highlight_point_idx if highlight_point_idx >= 0 else len(categories) + highlight_point_idx
+
+    for s_i in range(1, len(series_data) + 1):
+        ser = chart.SeriesCollection(s_i)
+        base_hex = colors[(s_i - 1) % len(colors)]
+        if chart_type in ("line", "line_markers"):
+            ser.Format.Line.ForeColor.RGB = hex_to_ole(base_hex)
+            ser.Format.Line.Weight = 2.5
+        else:
+            ser.Format.Fill.Solid()
+            ser.Format.Fill.ForeColor.RGB = hex_to_ole(base_hex)
+            ser.Format.Line.Visible = MSO_FALSE
+            if len(series_data) == 1 and hi_idx is not None and 0 <= hi_idx < len(categories):
+                pt = ser.Points(hi_idx + 1)
+                pt.Format.Fill.Solid()
+                pt.Format.Fill.ForeColor.RGB = hex_to_ole(highlight_hex)
+                pt.Format.Line.Visible = MSO_FALSE
+
+        if show_values:
+            ser.HasDataLabels = True
+            dl = ser.DataLabels()
+            dl.ShowValue = True
+            if eff_fmt:
+                dl.NumberFormat = eff_fmt
+            _style_chart_font2(dl.Format.TextFrame2.TextRange.Font, 11.0, "#1E293B", font_name)
+
+    # Clean axes & subtle gridlines
+    val_ax = chart.Axes(2)
+    if max_scale is not None:
+        val_ax.MaximumScale = max_scale
+    val_ax.HasMajorGridlines = True
+    val_ax.MajorGridlines.Format.Line.ForeColor.RGB = hex_to_ole("#E2E8F0")
+    val_ax.MajorGridlines.Format.Line.Weight = 0.75
+    val_ax.Format.Line.Visible = MSO_FALSE
+    val_ax.TickLabels.Font.Name = font_name
+    val_ax.TickLabels.Font.Size = 10.5
+    val_ax.TickLabels.Font.Bold = MSO_TRUE
+    val_ax.TickLabels.Font.Color = hex_to_ole("#64748B")
+
+    cat_ax = chart.Axes(1)
+    cat_ax.Format.Line.ForeColor.RGB = hex_to_ole("#CBD5E1")
+    cat_ax.TickLabels.Font.Name = font_name
+    cat_ax.TickLabels.Font.Size = 11.5
+    cat_ax.TickLabels.Font.Bold = MSO_TRUE
+    cat_ax.TickLabels.Font.Color = hex_to_ole("#1E293B")
+
+    return chart_shape
+
+
+def save_presentation_safe(pres, out_path: Path) -> Path:
+    """Save presentation; if target file is locked by PowerPoint, fall back to '<stem>_new.pptx'."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        pres.SaveAs(str(out_path.resolve()))
+        return out_path
+    except Exception:
+        fallback = out_path.with_name(f"{out_path.stem}_new{out_path.suffix}")
+        pres.SaveAs(str(fallback.resolve()))
+        return fallback
 
 
 def export_slide_png(slide, out_path: Path, width: int = 1280, height: int = 720) -> Path:

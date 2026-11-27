@@ -1,8 +1,8 @@
 {
   "name": "ppt-webui-live",
   "displayName": "PPT WebUI Live",
-  "version": "2.1.0",
-  "description": "Fast Windows PowerPoint live COM builder, HTML-to-native-PPT converter, and PPTX template style extractor with crisp Web-UI card mode and frameless editorial mode.",
+  "version": "2.2.0",
+  "description": "Fast Windows PowerPoint live COM builder (with native charts, 3-line academic tables, takeaway bars), HTML-to-native-PPT converter, and PPTX template style extractor.",
   "author": {
     "name": "ZengHao2022",
     "url": "https://github.com/ZengHao2022"
