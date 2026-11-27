@@ -13,6 +13,9 @@ import win32com.client as win32
 MSO_SHAPE_RECTANGLE = 1
 MSO_SHAPE_ROUNDED_RECTANGLE = 5
 MSO_SHAPE_OVAL = 9
+MSO_SHAPE_RIGHT_ARROW = 33
+MSO_SHAPE_STRIPED_RIGHT_ARROW = 49
+MSO_SHAPE_NOTCHED_RIGHT_ARROW = 50
 MSO_TEXT_ORIENTATION_HORIZONTAL = 1
 MSO_SEND_TO_BACK = 1
 MSO_ANCHOR_TOP = 1
@@ -1072,6 +1075,111 @@ def add_native_chart(
     cat_ax.TickLabels.Font.Color = hex_to_ole("#1E293B")
 
     return chart_shape
+
+
+def add_gradient_arrow(
+    slide,
+    left: float,
+    top: float,
+    width: float,
+    height: float,
+    *,
+    color_hex: str = "#1A73E8",
+    style: str = "notched",
+    rotation: float = 0.0,
+    tail_transparency: float = 0.80,
+    head_transparency: float = 0.0,
+    label: str = "",
+    label_hex: str = "#FFFFFF",
+    label_size: float = 12.0,
+    font_name: str = DEFAULT_FONT,
+):
+    """Draw a sleek tail-transparent-to-head-solid gradient arrow (supports notched/striped/solid).
+
+    style: "notched" (燕尾箭头, default) | "striped" (虚尾箭头) | "solid" (标准右箭头)
+    rotation: clockwise degrees (e.g. 0=right, 90=down, 180=left, -35=up-right, 35=down-right)
+    """
+    style_map = {
+        "notched": MSO_SHAPE_NOTCHED_RIGHT_ARROW,
+        "striped": MSO_SHAPE_STRIPED_RIGHT_ARROW,
+        "solid": MSO_SHAPE_RIGHT_ARROW,
+    }
+    shp = slide.Shapes.AddShape(style_map.get(style, MSO_SHAPE_NOTCHED_RIGHT_ARROW), left, top, width, height)
+    shp.Fill.TwoColorGradient(1, 1)
+    shp.Fill.GradientAngle = 0.0  # Left (tail) -> Right (head); rotates with shape
+    while shp.Fill.GradientStops.Count > 2:
+        shp.Fill.GradientStops.Delete(shp.Fill.GradientStops.Count)
+    ole = hex_to_ole(color_hex)
+    s1 = shp.Fill.GradientStops(1)
+    s1.Position = 0.0
+    s1.Color.RGB = ole
+    s1.Transparency = tail_transparency
+    s2 = shp.Fill.GradientStops(2)
+    s2.Position = 1.0
+    s2.Color.RGB = ole
+    s2.Transparency = head_transparency
+    shp.Line.Visible = MSO_FALSE
+    disable_shadow(shp)
+    if rotation:
+        shp.Rotation = rotation
+
+    if label:
+        tf = shp.TextFrame
+        tf.VerticalAnchor = MSO_ANCHOR_MIDDLE
+        tf.MarginLeft = 4
+        tf.MarginRight = 4
+        tr = tf.TextRange
+        tr.Text = label
+        tr.ParagraphFormat.Alignment = PP_ALIGN_CENTER
+        set_dual_font(tr.Font, size=label_size, bold=True, color_hex=label_hex, name=font_name)
+    return shp
+
+
+def add_gradient_beam(
+    slide,
+    x1: float,
+    y1_top: float,
+    y1_bot: float,
+    x2: float,
+    y2_top: float,
+    y2_bot: float,
+    *,
+    color_hex: str = "#5BA3EB",
+    fade_from: str = "left",
+    min_transparency: float = 0.55,
+    max_transparency: float = 0.96,
+    send_to_back: bool = True,
+):
+    """Draw a translucent trapezoid light beam connecting two vertical spans (e.g. panel -> zoom circle).
+
+    fade_from: "left" (left faded -> right richer) | "right" (right faded -> left richer)
+    """
+    # msoEditingAuto = 0, msoSegmentLine = 0
+    fb = slide.Shapes.BuildFreeform(0, x1, y1_top)
+    fb.AddNodes(0, 0, x2, y2_top)
+    fb.AddNodes(0, 0, x2, y2_bot)
+    fb.AddNodes(0, 0, x1, y1_bot)
+    fb.AddNodes(0, 0, x1, y1_top)
+    beam = fb.ConvertToShape()
+
+    beam.Fill.TwoColorGradient(1, 1)
+    beam.Fill.GradientAngle = 0.0 if fade_from == "left" else 180.0
+    while beam.Fill.GradientStops.Count > 2:
+        beam.Fill.GradientStops.Delete(beam.Fill.GradientStops.Count)
+    ole = hex_to_ole(color_hex)
+    s1 = beam.Fill.GradientStops(1)
+    s1.Position = 0.0
+    s1.Color.RGB = ole
+    s1.Transparency = max_transparency
+    s2 = beam.Fill.GradientStops(2)
+    s2.Position = 1.0
+    s2.Color.RGB = ole
+    s2.Transparency = min_transparency
+    beam.Line.Visible = MSO_FALSE
+    disable_shadow(beam)
+    if send_to_back:
+        beam.ZOrder(MSO_SEND_TO_BACK)
+    return beam
 
 
 def save_presentation_safe(pres, out_path: Path) -> Path:

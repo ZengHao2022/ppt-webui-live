@@ -16,7 +16,7 @@ This skill enforces a **sub-minute**, human-in-the-loop workflow using pre-teste
 
 ## 0. Speed Rules (Mandatory — Do Not Waste Turns)
 
-1. **Reuse `ppt_live_helpers.py` directly**: Add `<SKILL_DIR>/scripts` to `sys.path` and import the tested building blocks (`connect_ppt`, `create_widescreen_presentation`, `save_presentation_safe`, `set_slide_bg`, `add_header_banner`, `add_clean_header`, `add_bullet_heading`, `add_takeaway_pill`, `add_left_accent_card`, `add_card_box`, `add_pill_badge`, `add_hairline`, `add_tinted_band`, `add_styled_table`, `add_native_chart`, `add_timeline`, `add_svg_icon`, `add_textbox`, `export_slide_png`). **Never** rewrite 500+ lines of raw COM boilerplate or bare `AddChart2` Excel code from scratch.
+1. **Reuse `ppt_live_helpers.py` directly**: Add `<SKILL_DIR>/scripts` to `sys.path` and import the tested building blocks (`connect_ppt`, `create_widescreen_presentation`, `save_presentation_safe`, `set_slide_bg`, `add_header_banner`, `add_clean_header`, `add_bullet_heading`, `add_takeaway_pill`, `add_left_accent_card`, `add_card_box`, `add_pill_badge`, `add_hairline`, `add_tinted_band`, `add_styled_table`, `add_native_chart`, `add_gradient_arrow`, `add_gradient_beam`, `add_timeline`, `add_svg_icon`, `add_textbox`, `export_slide_png`). **Never** rewrite 500+ lines of raw COM boilerplate or bare `AddChart2` Excel code from scratch.
 2. **Do not read historical sample scripts**: Do not inspect unrelated old scripts in the workspace (e.g. `build_slide49.py`, `live_ppt_demo.py`) before building. Start coding the slide immediately after reading the input image, template report, or text.
 3. **Use `add_svg_icon` directly (never probe icon URLs manually)**: `add_svg_icon(slide, name, left, top, size, color_hex)` handles built-in offline icons (`clock`, `star`, `table`, `lightbulb`, `chevron`, `check`, `warning`, `chart`, `trend`, `users`, `target`, `layers`, `doc`, `shield`, `info`, `arrow_right`) at 0ms, and automatically resolves other names via fast CDN mirrors (`2.5s` timeout, auto-recolor, `%TEMP%` cache, safe offline fallback). **Never** run separate network test commands first.
 4. **No slow multi-round visual QA loops**: The user's own eyes and mouse in PowerPoint are faster than multi-pass AI polish loops.
@@ -34,7 +34,8 @@ from ppt_live_helpers import (
     set_slide_bg, add_header_banner, add_clean_header, add_bullet_heading,
     add_takeaway_pill, add_card_box, add_pill_badge, add_left_accent_card,
     add_hairline, add_tinted_band, add_styled_table, add_native_chart,
-    add_timeline, add_svg_icon, add_textbox, export_slide_png,
+    add_gradient_arrow, add_gradient_beam, add_timeline, add_svg_icon,
+    add_textbox, export_slide_png,
 )
 ```
 
