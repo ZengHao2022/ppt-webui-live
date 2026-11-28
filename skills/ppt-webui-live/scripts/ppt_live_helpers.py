@@ -22,6 +22,8 @@ MSO_ANCHOR_TOP = 1
 MSO_ANCHOR_MIDDLE = 3
 MSO_TRUE = -1
 MSO_FALSE = 0
+MSO_ALIGN_MIDDLES = 4
+PP_AUTO_SIZE_SHAPE_TO_FIT_TEXT = 1
 PP_LAYOUT_BLANK = 12
 PP_ALIGN_LEFT = 1
 PP_ALIGN_CENTER = 2
@@ -435,7 +437,7 @@ def add_styled_table(
     header_rule_weight: float = 0.5,
     bottom_weight: float = 1.0,
     inner_dash: bool = True,
-    inner_dash_weight: float = 0.4,
+    inner_dash_weight: float = 0.25,
     inner_dash_hex: str = "#B8C4D4",
     col_aligns: list[int] | None = None,
     highlight_cols: dict[int, tuple[str, str, str, bool]] | None = None,
@@ -889,41 +891,54 @@ def add_icon_heading(
     align_desc_with_title: bool = False,
     font_name: str = DEFAULT_FONT,
 ):
-    """Draw a translucent icon badge optically center-aligned with its heading (plus optional tight desc)."""
-    box_s = icon_box_size or min(34.0, max(22.0, round(title_size * 1.18, 1)))
-    row_h = max(box_s, round(title_size * 1.32, 1))
-    # Microsoft YaHei uppercase/digits/CJK ink sits slightly above the geometric line-box center
-    # because the font reserves bottom descender space; nudge textbox down to lock optical centers.
-    optical_nudge = round(title_size * 0.11, 1)
-    badge_y = top + (row_h - box_s) / 2.0
-
-    badge = add_icon_badge(
-        slide, icon_name, left, badge_y,
-        box_size=box_s, color_hex=color_hex, bg_hex=bg_hex, bg_transparency=bg_transparency,
-    )
-
-    title_x = left + box_s + gap_x
+    """Draw a translucent icon badge sized to the real rendered text height and natively Align(msoAlignMiddles)."""
+    # Step 1: Create textbox first and let PowerPoint measure its true rendered single-line height
+    est_box = icon_box_size or round(title_size * 1.35, 1)
     tb = slide.Shapes.AddTextbox(
-        MSO_TEXT_ORIENTATION_HORIZONTAL, title_x, top + optical_nudge,
-        max(40.0, width - box_s - gap_x), row_h,
+        MSO_TEXT_ORIENTATION_HORIZONTAL,
+        left + est_box + gap_x,
+        top,
+        max(40.0, width - est_box - gap_x),
+        est_box,
     )
     tf = tb.TextFrame
-    tf.WordWrap = MSO_TRUE
+    tf.WordWrap = MSO_FALSE
     tf.MarginLeft = 0
     tf.MarginRight = 0
     tf.MarginTop = 0
     tf.MarginBottom = 0
     tf.VerticalAnchor = MSO_ANCHOR_MIDDLE
+    tf.AutoSize = PP_AUTO_SIZE_SHAPE_TO_FIT_TEXT
     tr = tf.TextRange
     tr.Text = title.rstrip("。")
     tr.ParagraphFormat.Alignment = PP_ALIGN_LEFT
     set_dual_font(tr.Font, size=title_size, bold=True, color_hex=title_hex, name=font_name)
 
+    # Step 2: Match rounded-square badge height 1:1 to PowerPoint's measured text height (unless explicitly overridden)
+    real_h = float(tb.Height)
+    box_s = icon_box_size or round(real_h, 1)
+    title_x = left + box_s + gap_x
+    tb.Left = title_x
+    # Restore wrapping if title exceeds available width
+    max_title_w = max(40.0, width - box_s - gap_x)
+    if float(tb.Width) > max_title_w:
+        tf.WordWrap = MSO_TRUE
+        tb.Width = max_title_w
+
+    badge = add_icon_badge(
+        slide, icon_name, left, top,
+        box_size=box_s, color_hex=color_hex, bg_hex=bg_hex, bg_transparency=bg_transparency,
+    )
+
+    # Step 3: Native PowerPoint vertical-middle alignment (exact equivalent of Selection.ShapeRange.Align msoAlignMiddles)
+    slide.Shapes.Range([badge.Name, tb.Name]).Align(MSO_ALIGN_MIDDLES, MSO_FALSE)
+    row_bottom = max(float(badge.Top) + float(badge.Height), float(tb.Top) + float(tb.Height))
+
     if desc:
         desc_x = title_x if align_desc_with_title else left
         desc_w = max(40.0, width - (desc_x - left))
         tb_d = slide.Shapes.AddTextbox(
-            MSO_TEXT_ORIENTATION_HORIZONTAL, desc_x, top + row_h + desc_gap, desc_w, desc_height
+            MSO_TEXT_ORIENTATION_HORIZONTAL, desc_x, row_bottom + desc_gap, desc_w, desc_height
         )
         tfd = tb_d.TextFrame
         tfd.WordWrap = MSO_TRUE
@@ -1249,7 +1264,7 @@ def add_native_chart(
                 pass
         val_ax.HasMajorGridlines = True
         val_ax.MajorGridlines.Format.Line.ForeColor.RGB = hex_to_ole("#CBD5E1" if grid_dashed else "#E2E8F0")
-        val_ax.MajorGridlines.Format.Line.Weight = 0.6 if grid_dashed else 0.75
+        val_ax.MajorGridlines.Format.Line.Weight = 0.5 if grid_dashed else 0.75
         if grid_dashed:
             try:
                 val_ax.MajorGridlines.Format.Line.DashStyle = 4  # msoLineDash
