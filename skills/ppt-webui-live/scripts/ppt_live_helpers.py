@@ -435,8 +435,8 @@ def add_styled_table(
     header_rule_weight: float = 0.5,
     bottom_weight: float = 1.0,
     inner_dash: bool = True,
-    inner_dash_weight: float = 0.25,
-    inner_dash_hex: str = "#CBD5E1",
+    inner_dash_weight: float = 0.4,
+    inner_dash_hex: str = "#B8C4D4",
     col_aligns: list[int] | None = None,
     highlight_cols: dict[int, tuple[str, str, str, bool]] | None = None,
     font_size: float = 11.5,
@@ -531,16 +531,16 @@ def add_styled_table(
 
         if is_three:
             # 1=top, 2=left, 3=bottom, 4=right
+            # Note: Row(r).TopBorder is the SAME shared edge as Row(r-1).BottomBorder,
+            # so only touch Borders(1) on row 1 — never overwrite previous row's bottom rule/dash!
             _hide_border(cell.Borders(2))
             _hide_border(cell.Borders(4))
             if row_num == 1:
                 _set_border(cell.Borders(1), rule_ole, top_weight)
                 _set_border(cell.Borders(3), rule_ole, header_rule_weight)
             elif row_num == n_rows:
-                _hide_border(cell.Borders(1))
                 _set_border(cell.Borders(3), rule_ole, bottom_weight)
             else:
-                _hide_border(cell.Borders(1))
                 if inner_dash:
                     _set_border(cell.Borders(3), dash_ole, inner_dash_weight, dashed=True)
                 else:
@@ -889,9 +889,12 @@ def add_icon_heading(
     align_desc_with_title: bool = False,
     font_name: str = DEFAULT_FONT,
 ):
-    """Draw a translucent icon badge perfectly center-aligned with its heading (plus optional tight desc)."""
-    box_s = icon_box_size or min(40.0, max(24.0, round(title_size * 1.4, 1)))
-    row_h = max(box_s, round(title_size * 1.4, 1))
+    """Draw a translucent icon badge optically center-aligned with its heading (plus optional tight desc)."""
+    box_s = icon_box_size or min(34.0, max(22.0, round(title_size * 1.18, 1)))
+    row_h = max(box_s, round(title_size * 1.32, 1))
+    # Microsoft YaHei uppercase/digits/CJK ink sits slightly above the geometric line-box center
+    # because the font reserves bottom descender space; nudge textbox down to lock optical centers.
+    optical_nudge = round(title_size * 0.11, 1)
     badge_y = top + (row_h - box_s) / 2.0
 
     badge = add_icon_badge(
@@ -900,7 +903,10 @@ def add_icon_heading(
     )
 
     title_x = left + box_s + gap_x
-    tb = slide.Shapes.AddTextbox(MSO_TEXT_ORIENTATION_HORIZONTAL, title_x, top, max(40.0, width - box_s - gap_x), row_h)
+    tb = slide.Shapes.AddTextbox(
+        MSO_TEXT_ORIENTATION_HORIZONTAL, title_x, top + optical_nudge,
+        max(40.0, width - box_s - gap_x), row_h,
+    )
     tf = tb.TextFrame
     tf.WordWrap = MSO_TRUE
     tf.MarginLeft = 0
@@ -1098,6 +1104,8 @@ def add_native_chart(
     fade_transparency: float = 0.83,
     gap_width: int = 120,
     grid_dashed: bool = True,
+    major_unit: float | None = None,
+    max_gridlines: int = 5,
     number_format: str = "",
     max_scale: float | None = None,
     show_legend: bool | None = None,
@@ -1148,104 +1156,122 @@ def add_native_chart(
     except Exception:
         pass
     chart.SetSourceData(f"'{ws.Name}'!$A$1:${last_col_letter}${last_row}")
-    wb.Close(True)
     try:
         chart.Refresh()
     except Exception:
         pass
 
-    # Clean flat canvas
-    chart.ChartArea.Format.Fill.Solid()
-    chart.ChartArea.Format.Fill.ForeColor.RGB = hex_to_ole("#FFFFFF")
-    chart.ChartArea.Format.Line.Visible = MSO_FALSE
-    chart.PlotArea.Format.Fill.Visible = MSO_FALSE
+    try:
+        # Clean flat canvas
+        chart.ChartArea.Format.Fill.Solid()
+        chart.ChartArea.Format.Fill.ForeColor.RGB = hex_to_ole("#FFFFFF")
+        chart.ChartArea.Format.Line.Visible = MSO_FALSE
+        chart.PlotArea.Format.Fill.Visible = MSO_FALSE
 
-    if title:
-        chart.HasTitle = True
-        chart.ChartTitle.Text = title
-        _style_chart_font2(chart.ChartTitle.Format.TextFrame2.TextRange.Font, 13.5, "#1E293B", font_name)
-    else:
-        chart.HasTitle = False
-
-    legend_on = (len(series_data) > 1) if show_legend is None else show_legend
-    chart.HasLegend = legend_on
-    if legend_on:
-        chart.Legend.Position = -4107  # xlLegendPositionBottom
-        chart.Legend.Font.Name = font_name
-        chart.Legend.Font.Size = 10.5
-        chart.Legend.Font.Bold = MSO_TRUE
-        chart.Legend.Font.Color = hex_to_ole("#475569")
-
-    eff_fmt = _normalize_excel_numfmt(number_format) if number_format else ""
-    hi_idx = None
-    if highlight_point_idx is not None and len(categories) > 0:
-        hi_idx = highlight_point_idx if highlight_point_idx >= 0 else len(categories) + highlight_point_idx
-
-    grad_angle = 0.0 if chart_type == "bar" else 270.0
-    if chart_type in ("column", "bar"):
-        try:
-            chart.ChartGroups(1).GapWidth = gap_width
-        except Exception:
-            pass
-
-    for s_i in range(1, len(series_data) + 1):
-        ser = chart.SeriesCollection(s_i)
-        base_hex = colors[(s_i - 1) % len(colors)]
-        if chart_type in ("line", "line_markers"):
-            ser.Format.Line.ForeColor.RGB = hex_to_ole(base_hex)
-            ser.Format.Line.Weight = 2.5
+        if title:
+            chart.HasTitle = True
+            chart.ChartTitle.Text = title
+            _style_chart_font2(chart.ChartTitle.Format.TextFrame2.TextRange.Font, 13.5, "#1E293B", font_name)
         else:
-            if bar_gradient:
-                _apply_bar_gradient(
-                    ser.Format.Fill, base_hex, angle=grad_angle, fade_transparency=fade_transparency
-                )
+            chart.HasTitle = False
+
+        legend_on = (len(series_data) > 1) if show_legend is None else show_legend
+        chart.HasLegend = legend_on
+        if legend_on:
+            chart.Legend.Position = -4107  # xlLegendPositionBottom
+            chart.Legend.Font.Name = font_name
+            chart.Legend.Font.Size = 10.5
+            chart.Legend.Font.Bold = MSO_TRUE
+            chart.Legend.Font.Color = hex_to_ole("#475569")
+
+        eff_fmt = _normalize_excel_numfmt(number_format) if number_format else ""
+        hi_idx = None
+        if highlight_point_idx is not None and len(categories) > 0:
+            hi_idx = highlight_point_idx if highlight_point_idx >= 0 else len(categories) + highlight_point_idx
+
+        grad_angle = 0.0 if chart_type == "bar" else 270.0
+        if chart_type in ("column", "bar"):
+            try:
+                chart.ChartGroups(1).GapWidth = gap_width
+            except Exception:
+                pass
+
+        for s_i in range(1, len(series_data) + 1):
+            ser = chart.SeriesCollection(s_i)
+            base_hex = colors[(s_i - 1) % len(colors)]
+            if chart_type in ("line", "line_markers"):
+                ser.Format.Line.ForeColor.RGB = hex_to_ole(base_hex)
+                ser.Format.Line.Weight = 2.5
             else:
-                ser.Format.Fill.Solid()
-                ser.Format.Fill.ForeColor.RGB = hex_to_ole(base_hex)
-            ser.Format.Line.Visible = MSO_FALSE
-            if len(series_data) == 1 and hi_idx is not None and 0 <= hi_idx < len(categories):
-                pt = ser.Points(hi_idx + 1)
                 if bar_gradient:
                     _apply_bar_gradient(
-                        pt.Format.Fill, highlight_hex, angle=grad_angle, fade_transparency=fade_transparency
+                        ser.Format.Fill, base_hex, angle=grad_angle, fade_transparency=fade_transparency
                     )
                 else:
-                    pt.Format.Fill.Solid()
-                    pt.Format.Fill.ForeColor.RGB = hex_to_ole(highlight_hex)
-                pt.Format.Line.Visible = MSO_FALSE
+                    ser.Format.Fill.Solid()
+                    ser.Format.Fill.ForeColor.RGB = hex_to_ole(base_hex)
+                ser.Format.Line.Visible = MSO_FALSE
+                if len(series_data) == 1 and hi_idx is not None and 0 <= hi_idx < ser.Points().Count:
+                    pt = ser.Points(hi_idx + 1)
+                    if bar_gradient:
+                        _apply_bar_gradient(
+                            pt.Format.Fill, highlight_hex, angle=grad_angle, fade_transparency=fade_transparency
+                        )
+                    else:
+                        pt.Format.Fill.Solid()
+                        pt.Format.Fill.ForeColor.RGB = hex_to_ole(highlight_hex)
+                    pt.Format.Line.Visible = MSO_FALSE
 
-        if show_values:
-            ser.HasDataLabels = True
-            dl = ser.DataLabels()
-            dl.ShowValue = True
-            if eff_fmt:
-                dl.NumberFormat = eff_fmt
-            _style_chart_font2(dl.Format.TextFrame2.TextRange.Font, 11.0, "#1E293B", font_name)
+            if show_values:
+                ser.HasDataLabels = True
+                dl = ser.DataLabels()
+                dl.ShowValue = True
+                if eff_fmt:
+                    dl.NumberFormat = eff_fmt
+                _style_chart_font2(dl.Format.TextFrame2.TextRange.Font, 11.0, "#1E293B", font_name)
 
-    # Clean axes & subtle dashed gridlines
-    val_ax = chart.Axes(2)
-    if max_scale is not None:
-        val_ax.MaximumScale = max_scale
-    val_ax.HasMajorGridlines = True
-    val_ax.MajorGridlines.Format.Line.ForeColor.RGB = hex_to_ole("#CBD5E1" if grid_dashed else "#E2E8F0")
-    val_ax.MajorGridlines.Format.Line.Weight = 0.6 if grid_dashed else 0.75
-    if grid_dashed:
+        # Clean axes & subtle dashed gridlines (auto-coarsen MajorUnit so grid stays airy: <= 5 lines)
+        val_ax = chart.Axes(2)
+        if max_scale is not None:
+            val_ax.MaximumScale = max_scale
+        if major_unit is not None:
+            val_ax.MajorUnit = major_unit
+        else:
+            try:
+                mx = float(val_ax.MaximumScale)
+                mn = float(val_ax.MinimumScale)
+                mu = float(val_ax.MajorUnit)
+                if mu > 0 and (mx - mn) / mu > max_gridlines:
+                    while (mx - mn) / mu > max_gridlines:
+                        mu *= 2.0
+                    val_ax.MajorUnit = mu
+            except Exception:
+                pass
+        val_ax.HasMajorGridlines = True
+        val_ax.MajorGridlines.Format.Line.ForeColor.RGB = hex_to_ole("#CBD5E1" if grid_dashed else "#E2E8F0")
+        val_ax.MajorGridlines.Format.Line.Weight = 0.6 if grid_dashed else 0.75
+        if grid_dashed:
+            try:
+                val_ax.MajorGridlines.Format.Line.DashStyle = 4  # msoLineDash
+            except Exception:
+                pass
+        val_ax.Format.Line.Visible = MSO_FALSE
+        val_ax.TickLabels.Font.Name = font_name
+        val_ax.TickLabels.Font.Size = 10.5
+        val_ax.TickLabels.Font.Bold = MSO_TRUE
+        val_ax.TickLabels.Font.Color = hex_to_ole("#64748B")
+
+        cat_ax = chart.Axes(1)
+        cat_ax.Format.Line.ForeColor.RGB = hex_to_ole("#CBD5E1")
+        cat_ax.TickLabels.Font.Name = font_name
+        cat_ax.TickLabels.Font.Size = 11.5
+        cat_ax.TickLabels.Font.Bold = MSO_TRUE
+        cat_ax.TickLabels.Font.Color = hex_to_ole("#1E293B")
+    finally:
         try:
-            val_ax.MajorGridlines.Format.Line.DashStyle = 4  # msoLineDash
+            wb.Close(True)
         except Exception:
             pass
-    val_ax.Format.Line.Visible = MSO_FALSE
-    val_ax.TickLabels.Font.Name = font_name
-    val_ax.TickLabels.Font.Size = 10.5
-    val_ax.TickLabels.Font.Bold = MSO_TRUE
-    val_ax.TickLabels.Font.Color = hex_to_ole("#64748B")
-
-    cat_ax = chart.Axes(1)
-    cat_ax.Format.Line.ForeColor.RGB = hex_to_ole("#CBD5E1")
-    cat_ax.TickLabels.Font.Name = font_name
-    cat_ax.TickLabels.Font.Size = 11.5
-    cat_ax.TickLabels.Font.Bold = MSO_TRUE
-    cat_ax.TickLabels.Font.Color = hex_to_ole("#1E293B")
 
     return chart_shape
 
