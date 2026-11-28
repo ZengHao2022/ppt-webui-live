@@ -438,7 +438,7 @@ def add_styled_table(
     bottom_weight: float = 1.0,
     inner_dash: bool = True,
     inner_dash_weight: float = 0.25,
-    inner_dash_hex: str = "#B8C4D4",
+    inner_dash_hex: str = "#000000",
     col_aligns: list[int] | None = None,
     highlight_cols: dict[int, tuple[str, str, str, bool]] | None = None,
     font_size: float = 11.5,
@@ -914,9 +914,9 @@ def add_icon_heading(
     tr.ParagraphFormat.Alignment = PP_ALIGN_LEFT
     set_dual_font(tr.Font, size=title_size, bold=True, color_hex=title_hex, name=font_name)
 
-    # Step 2: Match rounded-square badge height 1:1 to PowerPoint's measured text height (unless explicitly overridden)
+    # Step 2: Size rounded-square badge to 1.4x of the zero-margin measured text height (unless overridden)
     real_h = float(tb.Height)
-    box_s = icon_box_size or round(real_h, 1)
+    box_s = icon_box_size or round(real_h * 1.4, 1)
     title_x = left + box_s + gap_x
     tb.Left = title_x
     # Restore wrapping if title exceeds available width
