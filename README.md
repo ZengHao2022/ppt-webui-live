@@ -8,8 +8,8 @@
   - **默认 (`webui`)**：清爽现代 Web-UI 卡片风（横幅、左色条卡片、原生表格、时间线、矢量图标）。
   - **可选 (`editorial`)**：ZCode 极简无框高级风（不锁色相、去边框、1px 细线、浅色带、单一视觉焦点）。
 - **全页文字默认加粗 + 末尾不加句号**：符合投影阅读与极简高信噪比习惯，通过字号与颜色深浅拉开层次。
-- **PowerPoint / WPS 双端零错位对齐**：编号标题（`add_clean_header`）与圆点要点标题（`add_bullet_heading`）均采用单文本框同行分段上色，彻底杜绝跨软件基线漂移。
-- **原生可编辑图表 & 可视化光效积木**：内置避坑版 `add_native_chart`（默认 270° 底部透明→顶部实色渐变柱状图，兼容中文 Office 美元符号与年份分类轴）、渐变箭头 `add_gradient_arrow`（燕尾/虚尾/标准）、渐变扩散光束 `add_gradient_beam`、学术三线表（`style="three_line"`）与核心结论胶囊条（`add_takeaway_pill`）。
+- **PowerPoint / WPS 双端精准对齐 + 内紧外松**：编号标题（`add_clean_header`）、单框悬挂缩进要点（`add_bullet_heading`，标题与正文严丝合缝左对齐且组内紧凑）与浅色半透明底框图标标题（`add_icon_badge` / `add_icon_heading`，重心自动居中）。
+- **原生可编辑图表 & 学术汇报积木**：内置避坑版 `add_native_chart`（默认 270° 底部透明→顶部实色渐变柱 + 虚线网格）、无白缝学术三线表（`style="three_line"`，1pt 顶底线 / 0.5pt 表头线 / 0.25pt 虚线行分隔）、高权重结论胶囊条（`add_takeaway_pill`，默认 16pt）、渐变箭头 `add_gradient_arrow` 与渐变光束 `add_gradient_beam`。
 - **PPT 模板元素提取器（`<0.6s`）**：传入任意 `.pptx` 模板自动提取画布尺寸、配色、字体、字号层级与版式结构。
 - **HTML/Tailwind 转原生可编辑 PPT**：调用系统自带 Edge 提取真实盒模型，还原为可编辑原生形状、表格与 SVG。
 

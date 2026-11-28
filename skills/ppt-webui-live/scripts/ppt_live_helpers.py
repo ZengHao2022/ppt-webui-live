@@ -431,6 +431,12 @@ def add_styled_table(
     row_even_hex: str = "#EEF4F9",
     border_hex: str = "#FFFFFF",
     rule_hex: str = "#1E293B",
+    top_weight: float = 1.0,
+    header_rule_weight: float = 0.5,
+    bottom_weight: float = 1.0,
+    inner_dash: bool = True,
+    inner_dash_weight: float = 0.25,
+    inner_dash_hex: str = "#CBD5E1",
     col_aligns: list[int] | None = None,
     highlight_cols: dict[int, tuple[str, str, str, bool]] | None = None,
     font_size: float = 11.5,
@@ -441,7 +447,8 @@ def add_styled_table(
 
     style:
       - "modern" (default): solid colored header + subtle zebra rows + crisp cell borders.
-      - "three_line": academic 3-line table (thick top/bottom rules, thin header rule, no vertical lines).
+      - "three_line": academic 3-line table (No Style/No Grid base so zero white gaps;
+        1.0pt top/bottom rules, 0.5pt header bottom rule, 0.25pt dashed inner row dividers by default).
     highlight_cols maps 0-based column index -> (odd_bg_hex, even_bg_hex, text_hex, bold).
     """
     n_rows = 1 + len(rows)
@@ -452,26 +459,48 @@ def add_styled_table(
 
     tbl_shape = slide.Shapes.AddTable(n_rows, n_cols, left, top, total_w, total_h)
     table = tbl_shape.table if hasattr(tbl_shape, "table") else tbl_shape.Table
+    # Strip PowerPoint's default table theme ('Medium Style 2') which injects 1pt white cell borders
+    try:
+        table.ApplyStyle("{2D5ABB26-0587-4C30-8999-92F81FD0307C}", True)  # No Style, No Grid
+        table.FirstRow = MSO_FALSE
+        table.HorizBanding = MSO_FALSE
+        table.VertBanding = MSO_FALSE
+    except Exception:
+        pass
+
     for idx, w in enumerate(col_widths, start=1):
         table.Columns(idx).Width = w
 
     aligns = col_aligns or ([PP_ALIGN_CENTER] * n_cols if is_three else [PP_ALIGN_LEFT] * n_cols)
     border_ole = hex_to_ole(border_hex)
     rule_ole = hex_to_ole(rule_hex)
+    dash_ole = hex_to_ole(inner_dash_hex)
 
     def _hide_border(b) -> None:
         try:
+            b.Transparency = 1.0
+        except Exception:
+            pass
+        try:
             b.Visible = MSO_FALSE
         except Exception:
-            b.Transparency = 1.0
+            pass
 
-    def _set_border(b, color_ole: int, weight: float) -> None:
+    def _set_border(b, color_ole: int, weight: float, dashed: bool = False) -> None:
         try:
             b.Visible = MSO_TRUE
         except Exception:
             pass
+        try:
+            b.Transparency = 0.0
+        except Exception:
+            pass
         b.ForeColor.RGB = color_ole
         b.Weight = weight
+        try:
+            b.DashStyle = 4 if dashed else 1  # 4=msoLineDash, 1=msoLineSolid
+        except Exception:
+            pass
 
     def _style_cell(
         cell,
@@ -505,14 +534,17 @@ def add_styled_table(
             _hide_border(cell.Borders(2))
             _hide_border(cell.Borders(4))
             if row_num == 1:
-                _set_border(cell.Borders(1), rule_ole, 1.5)
-                _set_border(cell.Borders(3), rule_ole, 0.9)
+                _set_border(cell.Borders(1), rule_ole, top_weight)
+                _set_border(cell.Borders(3), rule_ole, header_rule_weight)
             elif row_num == n_rows:
                 _hide_border(cell.Borders(1))
-                _set_border(cell.Borders(3), rule_ole, 1.5)
+                _set_border(cell.Borders(3), rule_ole, bottom_weight)
             else:
                 _hide_border(cell.Borders(1))
-                _hide_border(cell.Borders(3))
+                if inner_dash:
+                    _set_border(cell.Borders(3), dash_ole, inner_dash_weight, dashed=True)
+                else:
+                    _hide_border(cell.Borders(3))
         else:
             for b_idx in (1, 2, 3, 4):
                 _set_border(cell.Borders(b_idx), border_ole, 1.0)
@@ -520,7 +552,7 @@ def add_styled_table(
     eff_header_bg = "#F1F5F9" if (is_three and header_bg_hex == "#007FB4") else header_bg_hex
     eff_header_fg = header_fg_hex or ("#1E293B" if is_three else "#FFFFFF")
     eff_odd = "#FFFFFF" if (is_three and row_odd_hex == "#F8FBFD") else row_odd_hex
-    eff_even = "#EFF6FF" if (is_three and row_even_hex == "#EEF4F9") else row_even_hex
+    eff_even = "#F4F8FD" if (is_three and row_even_hex == "#EEF4F9") else row_even_hex
 
     table.Rows(1).Height = header_height
     for c_idx, h_text in enumerate(headers):
@@ -801,6 +833,107 @@ def add_clean_header(
         )
 
 
+def add_icon_badge(
+    slide,
+    name: str,
+    left: float,
+    top: float,
+    *,
+    box_size: float = 26.0,
+    color_hex: str = "#1A73E8",
+    bg_hex: str | None = None,
+    bg_transparency: float = 0.88,
+    radius: float = 0.24,
+    icon_ratio: float = 0.58,
+    timeout: float = 2.5,
+    custom_url: str | None = None,
+):
+    """Draw a rounded translucent backdrop badge with a centered SVG icon and group them."""
+    badge = slide.Shapes.AddShape(MSO_SHAPE_ROUNDED_RECTANGLE, left, top, box_size, box_size)
+    badge.Adjustments[1] = radius
+    badge.Fill.Solid()
+    badge.Fill.ForeColor.RGB = hex_to_ole(bg_hex or color_hex)
+    badge.Fill.Transparency = bg_transparency
+    badge.Line.Visible = MSO_FALSE
+    disable_shadow(badge)
+
+    icon_size = round(box_size * icon_ratio, 2)
+    pad = (box_size - icon_size) / 2.0
+    icon = add_svg_icon(
+        slide, name, left + pad, top + pad, size=icon_size,
+        color_hex=color_hex, timeout=timeout, custom_url=custom_url,
+    )
+    return slide.Shapes.Range([badge.Name, icon.Name]).Group()
+
+
+def add_icon_heading(
+    slide,
+    left: float,
+    top: float,
+    width: float,
+    icon_name: str,
+    title: str,
+    desc: str = "",
+    *,
+    title_size: float = 16.0,
+    desc_size: float = 13.0,
+    icon_box_size: float | None = None,
+    color_hex: str = "#1A73E8",
+    bg_hex: str | None = None,
+    bg_transparency: float = 0.88,
+    title_hex: str = "#1E293B",
+    desc_hex: str = "#475569",
+    gap_x: float = 10.0,
+    desc_gap: float = 4.0,
+    desc_height: float = 44.0,
+    align_desc_with_title: bool = False,
+    font_name: str = DEFAULT_FONT,
+):
+    """Draw a translucent icon badge perfectly center-aligned with its heading (plus optional tight desc)."""
+    box_s = icon_box_size or min(40.0, max(24.0, round(title_size * 1.4, 1)))
+    row_h = max(box_s, round(title_size * 1.4, 1))
+    badge_y = top + (row_h - box_s) / 2.0
+
+    badge = add_icon_badge(
+        slide, icon_name, left, badge_y,
+        box_size=box_s, color_hex=color_hex, bg_hex=bg_hex, bg_transparency=bg_transparency,
+    )
+
+    title_x = left + box_s + gap_x
+    tb = slide.Shapes.AddTextbox(MSO_TEXT_ORIENTATION_HORIZONTAL, title_x, top, max(40.0, width - box_s - gap_x), row_h)
+    tf = tb.TextFrame
+    tf.WordWrap = MSO_TRUE
+    tf.MarginLeft = 0
+    tf.MarginRight = 0
+    tf.MarginTop = 0
+    tf.MarginBottom = 0
+    tf.VerticalAnchor = MSO_ANCHOR_MIDDLE
+    tr = tf.TextRange
+    tr.Text = title.rstrip("。")
+    tr.ParagraphFormat.Alignment = PP_ALIGN_LEFT
+    set_dual_font(tr.Font, size=title_size, bold=True, color_hex=title_hex, name=font_name)
+
+    if desc:
+        desc_x = title_x if align_desc_with_title else left
+        desc_w = max(40.0, width - (desc_x - left))
+        tb_d = slide.Shapes.AddTextbox(
+            MSO_TEXT_ORIENTATION_HORIZONTAL, desc_x, top + row_h + desc_gap, desc_w, desc_height
+        )
+        tfd = tb_d.TextFrame
+        tfd.WordWrap = MSO_TRUE
+        tfd.MarginLeft = 0
+        tfd.MarginRight = 0
+        tfd.MarginTop = 0
+        tfd.MarginBottom = 0
+        tfd.VerticalAnchor = MSO_ANCHOR_TOP
+        trd = tfd.TextRange
+        trd.Text = desc.rstrip("。")
+        trd.ParagraphFormat.Alignment = PP_ALIGN_LEFT
+        trd.ParagraphFormat.SpaceWithin = 1.28
+        set_dual_font(trd.Font, size=desc_size, bold=True, color_hex=desc_hex, name=font_name)
+    return badge, tb
+
+
 def add_bullet_heading(
     slide,
     left: float,
@@ -816,32 +949,56 @@ def add_bullet_heading(
     title_size: float = 16.0,
     desc_size: float = 13.0,
     desc_height: float = 54.0,
+    indent_pt: float = 15.0,
+    title_desc_gap: float = 3.5,
     font_name: str = DEFAULT_FONT,
 ):
-    """Draw an inline colored bullet + heading in ONE textbox (100% aligned in PowerPoint & WPS)."""
-    head_text = f"{bullet_char}  {title.rstrip('。')}"
-    tb = slide.Shapes.AddTextbox(MSO_TEXT_ORIENTATION_HORIZONTAL, left, top, width, 28)
+    """Draw bullet heading + tight description in ONE textbox with exact shared hanging indent.
+
+    Guarantees:
+      1. Tight intra-group spacing (title_desc_gap ~3.5pt) vs generous inter-item spacing (18-22pt).
+      2. Exact left-edge alignment between heading text (after bullet) and description lines below.
+      3. Identical baseline in PowerPoint and WPS.
+    """
+    clean_title = title.rstrip("。")
+    clean_desc = desc.rstrip("。")
+    total_h = (24.0 + desc_height) if clean_desc else 26.0
+
+    tb = slide.Shapes.AddTextbox(MSO_TEXT_ORIENTATION_HORIZONTAL, left, top, width, total_h)
     tf = tb.TextFrame
     tf.WordWrap = MSO_TRUE
     tf.MarginLeft = 0
     tf.MarginRight = 0
     tf.MarginTop = 0
     tf.MarginBottom = 0
-    tf.VerticalAnchor = MSO_ANCHOR_MIDDLE
-    tr = tf.TextRange
-    tr.Text = head_text
-    tr.ParagraphFormat.Alignment = PP_ALIGN_LEFT
-    set_dual_font(tr.Font, size=title_size, bold=True, color_hex=title_hex, name=font_name)
-    b_seg = tr.Characters(1, len(bullet_char))
-    set_dual_font(b_seg.Font, size=max(10.0, title_size - 3.0), bold=True, color_hex=bullet_hex, name=font_name)
+    tf.VerticalAnchor = MSO_ANCHOR_TOP
 
-    if desc:
-        add_textbox(
-            slide, left + 18, top + 30, max(40.0, width - 18), desc_height,
-            desc.rstrip("。"),
-            font_size=desc_size, bold=True, color_hex=desc_hex,
-            line_spacing=1.35, font_name=font_name,
-        )
+    # Use TabStop + TextFrame2 LeftIndent/FirstLineIndent so p1 ('●\tTitle') AND all lines of p2 align at exact indent_pt
+    tf.Ruler.TabStops.Add(1, indent_pt)  # 1 = ppTabStopLeft
+    tr = tf.TextRange
+    tr.Text = f"{bullet_char}\t{clean_title}\r{clean_desc}" if clean_desc else f"{bullet_char}\t{clean_title}"
+
+    p1 = tr.Paragraphs(1)
+    p1.ParagraphFormat.Alignment = PP_ALIGN_LEFT
+    p1.ParagraphFormat.SpaceWithin = 1.15
+    p1.ParagraphFormat.SpaceAfter = title_desc_gap if clean_desc else 0
+    set_dual_font(p1.Font, size=title_size, bold=True, color_hex=title_hex, name=font_name)
+    b_seg = p1.Characters(1, len(bullet_char))
+    set_dual_font(b_seg.Font, size=max(10.0, title_size - 3.5), bold=True, color_hex=bullet_hex, name=font_name)
+
+    tf2 = tb.TextFrame2
+    tf2.TextRange.Paragraphs.Item(1).ParagraphFormat.LeftIndent = indent_pt
+    tf2.TextRange.Paragraphs.Item(1).ParagraphFormat.FirstLineIndent = -indent_pt
+
+    if clean_desc and tr.Paragraphs().Count >= 2:
+        p2 = tr.Paragraphs(2)
+        p2.ParagraphFormat.Alignment = PP_ALIGN_LEFT
+        p2.ParagraphFormat.SpaceWithin = 1.28
+        p2.ParagraphFormat.SpaceAfter = 0
+        set_dual_font(p2.Font, size=desc_size, bold=True, color_hex=desc_hex, name=font_name)
+        tf2.TextRange.Paragraphs.Item(2).ParagraphFormat.LeftIndent = indent_pt
+        tf2.TextRange.Paragraphs.Item(2).ParagraphFormat.FirstLineIndent = 0
+
     return tb
 
 
@@ -855,12 +1012,12 @@ def add_takeaway_pill(
     *,
     bg_hex: str = "#0F4C81",
     text_hex: str = "#FFFFFF",
-    font_size: float = 14.5,
+    font_size: float = 16.0,
     align: int = PP_ALIGN_CENTER,
     radius: float = 0.25,
     font_name: str = DEFAULT_FONT,
 ):
-    """Draw a flat, high-contrast conclusion bar (ideal beneath charts or academic tables)."""
+    """Draw a flat, high-contrast conclusion bar (tier 2 hierarchy: font_size >= subtitle, default 16pt)."""
     shp = slide.Shapes.AddShape(MSO_SHAPE_ROUNDED_RECTANGLE, left, top, width, height)
     shp.Adjustments[1] = radius
     shp.Fill.Solid()
@@ -940,6 +1097,7 @@ def add_native_chart(
     bar_gradient: bool = True,
     fade_transparency: float = 0.83,
     gap_width: int = 120,
+    grid_dashed: bool = True,
     number_format: str = "",
     max_scale: float | None = None,
     show_legend: bool | None = None,
@@ -983,8 +1141,18 @@ def add_native_chart(
 
     last_col_letter = chr(ord("A") + len(series_data))
     last_row = 1 + len(categories)
-    chart.SetSourceData(f"Sheet1!$A$1:${last_col_letter}${last_row}")
+    data_range = f"A1:{last_col_letter}{last_row}"
+    try:
+        if ws.ListObjects.Count >= 1:
+            ws.ListObjects(1).Resize(ws.Range(data_range))
+    except Exception:
+        pass
+    chart.SetSourceData(f"'{ws.Name}'!$A$1:${last_col_letter}${last_row}")
     wb.Close(True)
+    try:
+        chart.Refresh()
+    except Exception:
+        pass
 
     # Clean flat canvas
     chart.ChartArea.Format.Fill.Solid()
@@ -1054,13 +1222,18 @@ def add_native_chart(
                 dl.NumberFormat = eff_fmt
             _style_chart_font2(dl.Format.TextFrame2.TextRange.Font, 11.0, "#1E293B", font_name)
 
-    # Clean axes & subtle gridlines
+    # Clean axes & subtle dashed gridlines
     val_ax = chart.Axes(2)
     if max_scale is not None:
         val_ax.MaximumScale = max_scale
     val_ax.HasMajorGridlines = True
-    val_ax.MajorGridlines.Format.Line.ForeColor.RGB = hex_to_ole("#E2E8F0")
-    val_ax.MajorGridlines.Format.Line.Weight = 0.75
+    val_ax.MajorGridlines.Format.Line.ForeColor.RGB = hex_to_ole("#CBD5E1" if grid_dashed else "#E2E8F0")
+    val_ax.MajorGridlines.Format.Line.Weight = 0.6 if grid_dashed else 0.75
+    if grid_dashed:
+        try:
+            val_ax.MajorGridlines.Format.Line.DashStyle = 4  # msoLineDash
+        except Exception:
+            pass
     val_ax.Format.Line.Visible = MSO_FALSE
     val_ax.TickLabels.Font.Name = font_name
     val_ax.TickLabels.Font.Size = 10.5
