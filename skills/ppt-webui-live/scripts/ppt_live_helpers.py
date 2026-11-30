@@ -835,6 +835,15 @@ def add_clean_header(
         )
 
 
+_ICON_FALLBACK_GLYPHS: dict[str, str] = {
+    "clock": "时", "star": "★", "table": "表", "lightbulb": "智",
+    "chevron": "›", "check": "✓", "warning": "!", "chart": "数",
+    "trend": "↗", "users": "众", "target": "◎", "layers": "层",
+    "doc": "文", "shield": "安", "info": "i", "arrow_right": "→",
+}
+_SANDBOX_WARNED = False
+
+
 def add_icon_badge(
     slide,
     name: str,
@@ -847,10 +856,12 @@ def add_icon_badge(
     bg_transparency: float = 0.88,
     radius: float = 0.24,
     icon_ratio: float = 0.58,
+    fallback_char: str | None = None,
     timeout: float = 2.5,
     custom_url: str | None = None,
 ):
-    """Draw a rounded translucent backdrop badge with a centered SVG icon and group them."""
+    """Draw a rounded translucent backdrop badge with a centered SVG icon (auto-falls back safely in sandbox)."""
+    global _SANDBOX_WARNED
     badge = slide.Shapes.AddShape(MSO_SHAPE_ROUNDED_RECTANGLE, left, top, box_size, box_size)
     badge.Adjustments[1] = radius
     badge.Fill.Solid()
@@ -861,11 +872,28 @@ def add_icon_badge(
 
     icon_size = round(box_size * icon_ratio, 2)
     pad = (box_size - icon_size) / 2.0
-    icon = add_svg_icon(
-        slide, name, left + pad, top + pad, size=icon_size,
-        color_hex=color_hex, timeout=timeout, custom_url=custom_url,
-    )
-    return slide.Shapes.Range([badge.Name, icon.Name]).Group()
+    try:
+        icon = add_svg_icon(
+            slide, name, left + pad, top + pad, size=icon_size,
+            color_hex=color_hex, timeout=timeout, custom_url=custom_url,
+        )
+        return slide.Shapes.Range([badge.Name, icon.Name]).Group()
+    except Exception:
+        if not _SANDBOX_WARNED:
+            print("[ppt_live_helpers] AddPicture failed (likely Low-Integrity sandbox); using text badge fallback. Run elevated for SVG icons.")
+            _SANDBOX_WARNED = True
+        glyph = fallback_char or _ICON_FALLBACK_GLYPHS.get(name.strip().lower(), "●")
+        tf = badge.TextFrame
+        tf.VerticalAnchor = MSO_ANCHOR_MIDDLE
+        tf.MarginLeft = 0
+        tf.MarginRight = 0
+        tf.MarginTop = 0
+        tf.MarginBottom = 0
+        tr = tf.TextRange
+        tr.Text = glyph
+        tr.ParagraphFormat.Alignment = PP_ALIGN_CENTER
+        set_dual_font(tr.Font, size=max(10.0, round(box_size * 0.48, 1)), bold=True, color_hex=color_hex)
+        return badge
 
 
 def add_icon_heading(
@@ -1101,6 +1129,25 @@ def _apply_bar_gradient(
     s2.Transparency = 0.0
 
 
+def _nice_axis_bounds(max_val: float, max_gridlines: int = 5) -> tuple[float, float]:
+    """Compute a clean human-friendly (max_scale, major_unit) with headroom and <= max_gridlines."""
+    import math
+    if max_val <= 0:
+        return (10.0, 2.0)
+    target = max_val * 1.12  # ~12% headroom so top data label never collides with title
+    raw_step = target / max(2, max_gridlines)
+    mag = 10.0 ** math.floor(math.log10(raw_step))
+    norm = raw_step / mag
+    for nice in (1.0, 2.0, 2.5, 5.0, 10.0):
+        if norm <= nice:
+            step = nice * mag
+            break
+    else:
+        step = 10.0 * mag
+    top_val = math.ceil(target / step) * step
+    return (round(top_val, 6), round(step, 6))
+
+
 def add_native_chart(
     slide,
     left: float,
@@ -1122,7 +1169,9 @@ def add_native_chart(
     major_unit: float | None = None,
     max_gridlines: int = 5,
     number_format: str = "",
+    min_scale: float | None = None,
     max_scale: float | None = None,
+    pin_zero: bool = True,
     show_legend: bool | None = None,
     show_values: bool = True,
     font_name: str = DEFAULT_FONT,
@@ -1245,23 +1294,31 @@ def add_native_chart(
                     dl.NumberFormat = eff_fmt
                 _style_chart_font2(dl.Format.TextFrame2.TextRange.Font, 11.0, "#1E293B", font_name)
 
-        # Clean axes & subtle dashed gridlines (auto-coarsen MajorUnit so grid stays airy: <= 5 lines)
+        # Clean axes & subtle dashed gridlines (pin Y-axis to 0 for non-negative data + <= 5 gridlines)
         val_ax = chart.Axes(2)
+        all_vals = [float(v) for _, vals in series_data for v in vals]
+        if min_scale is not None:
+            val_ax.MinimumScale = min_scale
+        elif pin_zero and all_vals and min(all_vals) >= 0:
+            val_ax.MinimumScale = 0
+
         if max_scale is not None:
             val_ax.MaximumScale = max_scale
-        if major_unit is not None:
+            if major_unit is not None:
+                val_ax.MajorUnit = major_unit
+            else:
+                mn = float(min_scale) if min_scale is not None else (0.0 if (pin_zero and all_vals and min(all_vals) >= 0) else 0.0)
+                _, auto_unit = _nice_axis_bounds(max(1e-6, (max_scale - mn) / 1.12), max_gridlines=max_gridlines)
+                # Ensure exact divisibility or <= max_gridlines
+                while (max_scale - mn) / auto_unit > max_gridlines:
+                    auto_unit *= 2.0
+                val_ax.MajorUnit = auto_unit
+        elif all_vals and min(all_vals) >= 0:
+            nice_max, nice_unit = _nice_axis_bounds(max(all_vals), max_gridlines=max_gridlines)
+            val_ax.MaximumScale = nice_max
+            val_ax.MajorUnit = major_unit if major_unit is not None else nice_unit
+        elif major_unit is not None:
             val_ax.MajorUnit = major_unit
-        else:
-            try:
-                mx = float(val_ax.MaximumScale)
-                mn = float(val_ax.MinimumScale)
-                mu = float(val_ax.MajorUnit)
-                if mu > 0 and (mx - mn) / mu > max_gridlines:
-                    while (mx - mn) / mu > max_gridlines:
-                        mu *= 2.0
-                    val_ax.MajorUnit = mu
-            except Exception:
-                pass
         val_ax.HasMajorGridlines = True
         val_ax.MajorGridlines.Format.Line.ForeColor.RGB = hex_to_ole("#CBD5E1" if grid_dashed else "#E2E8F0")
         val_ax.MajorGridlines.Format.Line.Weight = 0.5 if grid_dashed else 0.75
